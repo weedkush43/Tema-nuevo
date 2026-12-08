@@ -13,8 +13,11 @@ pantalla nueva, `splathome`, que se elige con `config/SwitchU/frontend.txt`.
 
 ![Simulación del diseño](screenshots/splathome-preview.png)
 
-*La imagen de arriba es una **simulación** del diseño generada con PIL (no es una captura de la consola);
-las carátulas son marcadores de posición.*
+*La imagen de arriba es una **simulación** generada con PIL (`tools/splathome_preview.py`), **no una captura
+de la consola**: usa las mismas coordenadas, colores y fuentes (Inter) que `SplatHomeView.cpp` y los iconos
+reales de la eShop de cada juego (propiedad de sus dueños, solo como ilustración), con Joy-Con morado neón /
+naranja neón. Con los colores de reserva (sin mandos) se ve así:
+[splathome-preview-fallback.png](screenshots/splathome-preview-fallback.png).*
 
 ## Descarga
 
