@@ -18,7 +18,7 @@ las carátulas son marcadores de posición.*
 
 ## Descarga
 
-Release [`ultima`](../../releases/tag/ultima) → **`SplatHome-NX.zip`** (lo genera GitHub Actions en cada
+Release [`ultima`](https://github.com/weedkush43/Tema-nuevo/releases/tag/ultima) → **`SplatHome-NX.zip`** (lo genera GitHub Actions en cada
 push a `main`).
 
 ## Instalación
