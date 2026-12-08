@@ -1,0 +1,116 @@
+name: SplatHome-NX (HOME personalizado estilo concepto Splatoon)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64
+    env:
+      HOMENX_BUILD: ${{ github.run_number }}
+    steps:
+      - name: Cache key
+        id: cache_key
+        run: echo "key=$(date +'%W')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get -y install curl gcc g++ zip unzip zstd cmake python3 git
+
+      - name: Set xmake env
+        run: echo "XMAKE_GLOBALDIR=${{ runner.workspace }}/xmake-global" >> "$GITHUB_ENV"
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: branch@dev
+          actions-cache-folder: .xmake-cache-W${{ steps.cache_key.outputs.key }}
+
+      - name: Fetch submodules (pinned to HomeNX upstream commits)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          fetch() { rm -rf "$1"; git init -q "$1"; git -C "$1" remote add origin "$2"; git -C "$1" fetch -q --depth 1 origin "$3"; git -C "$1" checkout -q FETCH_HEAD; git -C "$1" submodule update -q --init --recursive --depth 1 || true; }
+          fetch lib/espeak-ng https://github.com/espeak-ng/espeak-ng.git fbe4b3764285c35b1f035cb8d09ad9fc19f71c30
+          fetch lib/Atmosphere-libs https://github.com/Atmosphere-NX/Atmosphere-libs d3083af1827cd6ca2a96feb9316eb85cd01bae1f
+          fetch lib/libnxtc https://github.com/PoloNX/libnxtc.git b4b6fb17677b21fcc820c11f4d987ddc6b006e2b
+          test -f lib/espeak-ng/CMakeLists.txt
+
+      - name: Update xmake repository
+        run: xmake repo -u --root
+
+      - name: Bundle Sphaira (GPL-3, ITotalJustice/sphaira)
+        run: |
+          mkdir -p romfs/bin
+          curl -fsSL -o /tmp/sphaira.zip https://github.com/ITotalJustice/sphaira/releases/download/1.0.8/sphaira.zip
+          unzip -p /tmp/sphaira.zip switch/sphaira/sphaira.nro > romfs/bin/sphaira.nro
+          test -s romfs/bin/sphaira.nro
+
+      - name: Configure frontend (replaces the HOME menu)
+        run: xmake f --yes -p cross -m release -a aarch64 --toolchain=devkita64 -vD --root
+
+      - name: GameTDB index for CardsNX
+        run: |
+          mkdir -p build/cards-romfs
+          python3 tools/make_gametdb_index.py build/cards-romfs/gametdb.tsv || echo "GameTDB index skipped"
+          echo "" > build/cards-romfs/updates.txt
+
+      - name: Build
+        run: |
+          xmake build -vD --root HomeNX-Loader
+          mkdir -p projects/menu/src/generated
+          python3 tools/embed_loader.py build/cross/aarch64/release/HomeNX-Loader.nro projects/menu/src/generated/loader_nro.inc
+          xmake build -vD --root
+
+      - name: Package install layout
+        run: |
+          xmake install -o dist/frontend --root
+          test -d dist/frontend/atmosphere
+          test -d dist/frontend/switch
+          mkdir -p dist/frontend/switch/SwitchU/bin
+          cp build/cross/aarch64/release/HomeNX-Loader.nro dist/frontend/switch/SwitchU/bin/homenx-loader.nro
+          cp romfs/bin/sphaira.nro dist/frontend/switch/SwitchU/bin/sphaira.nro
+          mv dist/frontend/switch/NXToggle/NXToggle.nro dist/frontend/switch/SwitchU/bin/homenx-toggle.nro || true
+          mv "dist/frontend/switch/Homebrew Manager/Homebrew Manager.nro" dist/frontend/switch/SwitchU/bin/homebrew-manager.nro || true
+          mv dist/frontend/switch/CardsNX/CardsNX.nro dist/frontend/switch/SwitchU/bin/cardsnx.nro || true
+          rm -rf dist/frontend/switch/NXToggle dist/frontend/switch/HomeNX-Loader "dist/frontend/switch/Homebrew Manager" dist/frontend/switch/CardsNX
+          mkdir -p dist/frontend/switch/SwitchU/cards
+          cp -r build/cards-romfs/. dist/frontend/switch/SwitchU/cards/
+          echo "SplatHome-NX build $HOMENX_BUILD" > dist/frontend/switch/SwitchU/homenx-build.txt
+          mkdir -p dist/frontend/config/SwitchU
+          printf 'splathome\n' > dist/frontend/config/SwitchU/frontend.txt
+
+      - name: Build SD card package
+        run: |
+          mkdir -p out
+          cd dist/frontend && zip -qr "$GITHUB_WORKSPACE/out/SplatHome-NX.zip" atmosphere switch config
+          ls -la "$GITHUB_WORKSPACE/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SplatHome-NX
+          path: out/SplatHome-NX.zip
+
+      - name: Publish release "ultima"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (type gh >/dev/null 2>&1) || (apt-get -y install gh || (curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/gh.gpg && echo "deb [signed-by=/usr/share/keyrings/gh.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/gh.list && apt-get update && apt-get -y install gh))
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          R="$GITHUB_REPOSITORY"
+          gh release view ultima -R "$R" >/dev/null 2>&1 || gh release create ultima -R "$R" --title "SplatHome-NX" --notes "Build automatico." || true
+          gh release edit ultima -R "$R" --title "SplatHome-NX (build $HOMENX_BUILD)" --notes "SplatHome-NX: menu HOME estilo concepto Splatoon (degradado con los colores de los Joy-Con, barra lateral, tarjeta Playing, fila de juegos, panel del juego y carpetas). Copia el contenido de SplatHome-NX.zip en la raiz de la microSD. Incluye config/SwitchU/frontend.txt = splathome. Sin probar en hardware real." || true
+          gh release upload ultima out/SplatHome-NX.zip -R "$R" --clobber
