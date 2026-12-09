@@ -265,6 +265,9 @@ void SplatHomeActivity::onDestroy() {
     if (m_usbPollJob.valid()) m_usbPollJob.wait();
     if (m_nextendoGridJob.valid()) m_nextendoGridJob.wait();
     if (m_nextendoLiveJob.valid()) m_nextendoLiveJob.wait();
+    if (m_infoJob.valid()) m_infoJob.wait();   // local ns IPC, short
+    if (m_newsJob.valid()) m_newsJob.wait();   // local news:a IPC, short
+    m_news.clear();
 
     if (m_netStarted) {
         cards::stopNetwork();
@@ -1018,13 +1021,18 @@ void SplatHomeActivity::launchInstalledAppWithUser(const cards::Game& g, Account
 }
 
 void SplatHomeActivity::launchAppletNro(const cards::Game& g) {
-    if (g.path.empty()) return;
+    if (g.path.empty() || m_launchLatched) return;
+    // Latched until this menu closes: a second press must not queue a second Album launch.
+    m_opState = OpState::Launching;
+    m_launchLatched = true;
     m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("launch");
     m_audio.fadeOut(160);
     saveViewState();
 #ifdef SWITCHU_MENU
     if (!m_launcher.launchNroApplet(g.path)) {
+        m_opState = OpState::Idle;
+        m_launchLatched = false;
         m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo abrir el NRO en modo applet", true);
     }
@@ -1704,6 +1712,7 @@ void SplatHomeActivity::handleHomeButton() {
     if (m_settings && m_settings->isActive()) { m_settings->hide(); return; }
     if (m_userPickerOpen) { closeUserPicker(); return; }
     if (m_overlayOpen) { closeOverlay(); return; }
+    if (m_newsReaderOpen) { m_newsReaderOpen = false; return; }
     if (m_gridOpen) { closeSplatGrid(); return; }
     if (m_liveArea.isOpen()) {
         if (m_liveArea.isInteractive()) {
@@ -1907,6 +1916,14 @@ void SplatHomeActivity::onUpdate(float dt) {
 
     // SplatHome: Joy-Con body colours drive the background gradient; art kept warm for row & folders.
     updateJoyconColors(clampedDt);
+    pollSplatInfoJob();
+    pollNewsJob();
+    // GPU guard for the liquid glass: if frames keep running long (dt > 1/40 s) for 3 s once
+    // HOME has settled, the blurred backdrop is switched off for the rest of this session.
+    if (m_time > 4.f && !m_gpuSlow) {
+        m_slowFrameTime = dt > 0.025f ? m_slowFrameTime + dt : std::max(0.f, m_slowFrameTime - dt * 0.5f);
+        if (m_slowFrameTime > 3.f) m_gpuSlow = true;
+    }
     m_artTimer += clampedDt;
     if (m_artTimer >= 0.5f) { m_artTimer = 0.f; prefetchSplatArt(); }
     m_focusPulse += clampedDt;
@@ -2157,7 +2174,10 @@ void SplatHomeActivity::onUpdate(float dt) {
     if (m_userPickerOpen) { updateUserPickerInput(); return; }
     if (m_overlayOpen) { updateOverlayInput(); return; }
     if (m_liveArea.isOpen()) { updateLiveAreaInput(); return; }
-    if (isBusy()) return;
+    // A launch was sent (the menu is closing): no further presses, so a double A / A + touch
+    // can never queue a second applet or game behind the first one.
+    if (isBusy() || m_launchLatched) return;
+    if (m_newsReaderOpen) { updateNewsReaderInput(clampedDt); return; }
     if (m_gridOpen) { updateSplatGridInput(clampedDt); return; }
 
     updateSplatInput(clampedDt);
@@ -2355,14 +2375,36 @@ void SplatHomeActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
     // SplatHome draw path (no PS Vita waves, bubbles or LiveArea here).
+    // Liquid glass: a half-resolution blurred copy of what is behind the panels (the same
+    // capture + blur CardsNX uses on hardware). Not in the first second (covers upload then),
+    // not on a slow GPU, and refreshed only every 20 frames (the background barely moves).
+    const bool modal = m_gridOpen || m_newsReaderOpen;
+    m_frosted = r.gpu().offscreenReady() && !m_gpuSlow && m_time > 1.0f && !m_launchLatched;
+    if (modal != m_lastModal) { m_lastModal = modal; m_blurAge = 1000; } // recapture at once
     drawSplatBackground(r);
+    if (m_frosted && !modal && ++m_blurAge >= 20) {
+        r.captureToOffscreen(false);
+        r.applyBlur(2.5f, 2);
+        m_blurAge = 0;
+    }
+    m_glassBackdrop = !modal; // under a modal the copy holds the blurred HOME instead
     drawSplatSidebar(r);
     drawSplatRow(r);
     drawSplatGamePanel(r);
     drawSplatPlayCard(r);   // on top of the game panel, like the concept image
     drawSplatFolders(r);
     drawSplatStatus(r);
+    m_glassBackdrop = true;
+    if (modal && m_frosted && ++m_blurAge >= 6) {
+        // the modal's glass shows the whole HOME blurred behind it
+        r.captureToOffscreen(false);
+        r.applyBlur(2.5f, 3);
+        m_blurAge = 0;
+    }
+    if (modal && !m_frosted) m_glassBackdrop = false;
     drawSplatGrid(r);
+    drawNewsReader(r);
+    m_glassBackdrop = true;
 
     // System modals & overlays
     drawToast(r);

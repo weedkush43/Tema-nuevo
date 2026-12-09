@@ -219,9 +219,66 @@ private:
         std::uint32_t patchVersion = 0;
         bool sizesKnown = false;
         std::uint64_t appSize = 0, patchSize = 0, aocSize = 0;
+        int storageId = -1;       // NcmStorageId of the base game (4 = NAND, 5 = microSD, 2 = card)
+        bool loading = false;     // still being read on the worker thread
     };
+    // Never blocks the screen: a miss starts one background read (ns IPC) and
+    // returns a "loading" placeholder until it lands.
     const SplatDlcInfo& splatDlcInfo(const cards::Game& g);
+    void pollSplatInfoJob();
     std::map<std::uint64_t, SplatDlcInfo> m_dlcInfo;
+    std::future<std::pair<std::uint64_t, SplatDlcInfo>> m_infoJob;
+
+    // News tab: the console's own HOME-menu news (Nextendo's when Prelude is in
+    // Nextendo mode), read through news:a on a worker thread. Shown in the panel
+    // and in a frosted reader; never launches Prelude.
+    struct SplatNewsItem {
+        std::string id, topic, subject, body, when;
+        std::shared_ptr<std::vector<std::uint8_t>> picture;
+        std::unique_ptr<nxui::Texture> tex;
+        bool texTried = false;
+        std::vector<std::string> lines;   // body wrapped for the reader (lazy)
+    };
+    struct SplatNewsBatch {
+        std::vector<SplatNewsItem> items;
+        Result rc = 0;
+    };
+    void startNewsLoad(bool askForFresh);
+    void pollNewsJob();
+    void ensureNewsTexture(SplatNewsItem& n);
+    void openNewsReader(int idx);
+    void updateNewsReaderInput(float dt);
+    void drawNewsReader(nxui::Renderer& r);
+    std::vector<SplatNewsItem> m_news;
+    std::future<SplatNewsBatch> m_newsJob;
+    bool m_newsLoaded = false;
+    Result m_newsRc = 0;
+    float m_newsLoadedAt = -1000.f;
+    bool m_newsReaderOpen = false;
+    int m_newsSel = 0;
+    float m_newsScroll = 0.f;
+    float m_newsAnim = 0.f;
+
+    // Liquid-glass helpers (blurred backdrop copy + tint + specular rim).
+    void drawGlass(nxui::Renderer& r, const nxui::Rect& rc, float radius, const nxui::Color& tint,
+                   float alpha, float strength = 1.f);
+    void drawSoftShadow(nxui::Renderer& r, const nxui::Rect& rc, float radius, float alpha,
+                        float spread = 18.f, float offsetY = 12.f);
+    void fillRoundedHGradient(nxui::Renderer& r, const nxui::Rect& rc, float radius,
+                              const nxui::Color& a, const nxui::Color& b);
+    nxui::Color backgroundAt(float x, float y) const;
+    bool m_frosted = false;       // a blurred copy of the background is ready this frame
+    bool m_glassBackdrop = true;  // panels may show that copy (off for HOME under a modal)
+    int m_blurAge = 1000;
+    bool m_lastModal = false;
+    float m_slowFrameTime = 0.f;
+    bool m_gpuSlow = false;
+
+    // Homebrew shortcuts in application mode (all the memory, like R + a game):
+    // hbloader runs as an installed game (the "host"); the daemon serves it.
+    std::uint64_t splatHostTitleId() const;
+    bool launchSplatNroAsApp(const std::string& path, const std::string& displayName);
+    bool m_launchLatched = false; // a launch was sent: ignore further presses until HOME closes
 
     // Greeny achievements (sdmc:/config/greeny, read-only; "Achievements by Greeny").
     struct GreenyStats {
@@ -278,7 +335,7 @@ private:
     Region m_region = Region::Row;
     int m_sideSel = 0;
     int m_rowSel = 0;
-    int m_panelTab = 1;   // 0 Achievements, 1 News, 2 DLC
+    int m_panelTab = 1;   // 0 Achievements, 1 News, 2 Inf (game information)
     int m_folderSel = 0;
     float m_rowScroll = 0.f;
     float m_folderScroll = 0.f;

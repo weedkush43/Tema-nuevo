@@ -8,12 +8,17 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
+#include <switchu/ns_ext.hpp>
+#include "news/NewsStore.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -73,6 +78,11 @@ std::string ellipsizeX(const std::string& s, std::size_t maxChars) {
     return s.substr(0, cut) + "...";
 }
 
+nxui::Color mixc(const nxui::Color& a, const nxui::Color& b, float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
+}
+
 std::string tidHex(std::uint64_t tid) {
     char b[20];
     std::snprintf(b, sizeof(b), "%016llX", static_cast<unsigned long long>(tid));
@@ -107,23 +117,35 @@ const std::vector<AppDef>& appDefs() {
     return defs;
 }
 
-const char* kDefaultCfg =
+constexpr int kCfgVersion = 3;
+
+const char* kDefaultCfgHeader =
     "# SplatHome-NX: atajos a homebrew. Si tienes la app en otra carpeta, pon aqui su ruta.\n"
-    "# Deja una linea vacia (news=) para buscarla sola en sdmc:/switch.\n"
-    "# *_mode = applet (por defecto, se abre como applet) o app (modo aplicacion con un juego).\n"
-    "#\n"
-    "# Barra lateral > Noticias: Prelude de Nextendo Network (nextendo.nro)\n"
-    "news=sdmc:/switch/nextendo.nro\n"
-    "news_mode=applet\n"
-    "# Barra lateral > Tienda: Bacan Shop (Oh! Que Bacan)\n"
-    "shop=sdmc:/switch/Bacan-Shop.nro\n"
-    "shop_mode=applet\n"
-    "# Panel del juego > Achievements: Greeny (github.com/JhondyDario/Greeny)\n"
-    "achievements=sdmc:/switch/greeny.nro\n"
-    "achievements_mode=applet\n"
-    "# Barra lateral > Sphaira (en lugar del Album)\n"
-    "sphaira=sdmc:/switch/SwitchU/bin/sphaira.nro\n"
-    "sphaira_mode=applet\n";
+    "# Deja una linea vacia (shop=) para buscarla sola en sdmc:/switch.\n"
+    "# *_mode = app (por defecto: modo aplicacion, toda la memoria, como R + un juego)\n"
+    "#          o applet (modo applet sobre el Album, memoria limitada).\n"
+    "# host = ID (16 cifras hex) del juego instalado que presta su lugar al homebrew en modo app;\n"
+    "#        vacio = el primero que se pueda (no un cartucho fisico).\n"
+    "# Las Noticias se leen del propio sistema (Nextendo con Prelude en modo Nextendo): ya no abren Prelude.\n";
+
+// The keys this build writes, in order, with their defaults.
+const std::vector<std::pair<const char*, const char*>>& cfgDefaults() {
+    static const std::vector<std::pair<const char*, const char*>> d = {
+        {"shop", "sdmc:/switch/Bacan-Shop.nro"},
+        {"shop_mode", "app"},
+        {"sphaira", "sdmc:/switch/SwitchU/bin/sphaira.nro"},
+        {"sphaira_mode", "app"},
+        {"achievements", "sdmc:/switch/greeny.nro"},
+        {"achievements_mode", "app"},
+        {"news", "sdmc:/switch/nextendo.nro"},
+        {"news_mode", "app"},
+        {"homebrew_mode", "applet"},
+        {"host", ""},
+    };
+    return d;
+}
+
+constexpr const char* kHbRecord = "sdmc:/config/SwitchU/splathome_hb.txt"; // "<host hex> <nro path>"
 
 } // namespace
 
@@ -132,23 +154,48 @@ const char* kDefaultCfg =
 void SplatHomeActivity::loadSplatAppConfig() {
     m_appCfgLoaded = true;
     m_appCfg.clear();
-    std::ifstream in(kAppCfgPath);
-    if (!in) {
-        std::error_code ec;
-        std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
-        std::ofstream out(kAppCfgPath, std::ios::trunc);
-        if (out) out << kDefaultCfg;
-        in.open(kAppCfgPath);
-        if (!in) return;
+    {
+        std::ifstream in(kAppCfgPath);
+        std::string line;
+        while (in && std::getline(in, line)) {
+            line = trim(line);
+            if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            m_appCfg[lower(trim(line.substr(0, eq)))] = trim(line.substr(eq + 1));
+        }
     }
-    std::string line;
-    while (std::getline(in, line)) {
-        line = trim(line);
-        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
-        const auto eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        m_appCfg[lower(trim(line.substr(0, eq)))] = trim(line.substr(eq + 1));
+    int version = 0;
+    if (auto it = m_appCfg.find("config_version"); it != m_appCfg.end()) version = std::atoi(it->second.c_str());
+    if (version >= kCfgVersion) return;
+    // Older file (or none): build 3 wrote "*_mode=applet" for every shortcut. Application mode
+    // is the new default for the shortcuts (the applet path is the one that left a black screen),
+    // so those lines are moved to app once; paths the user set are kept. Written only here,
+    // the first time a shortcut is used, never at boot.
+    for (const char* k : {"shop_mode", "sphaira_mode", "achievements_mode", "news_mode"}) {
+        auto it = m_appCfg.find(k);
+        if (it == m_appCfg.end() || it->second.empty() || lower(it->second) == "applet") m_appCfg[k] = "app";
     }
+    for (const auto& [k, v] : cfgDefaults()) {
+        if (m_appCfg.find(k) == m_appCfg.end()) m_appCfg[k] = v;
+    }
+    m_appCfg["config_version"] = std::to_string(kCfgVersion);
+    std::error_code ec;
+    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    const std::string tmp = std::string(kAppCfgPath) + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) return;
+        out << kDefaultCfgHeader << "config_version=" << kCfgVersion << "\n";
+        for (const auto& [k, v] : cfgDefaults()) out << k << "=" << m_appCfg[k] << "\n";
+        for (const auto& [k, v] : m_appCfg) { // anything else the user added
+            bool known = (k == "config_version");
+            for (const auto& d : cfgDefaults()) known = known || (k == d.first);
+            if (!known) out << k << "=" << v << "\n";
+        }
+    }
+    std::filesystem::remove(kAppCfgPath, ec);
+    std::filesystem::rename(tmp, kAppCfgPath, ec);
 }
 
 std::string SplatHomeActivity::resolveSplatApp(const std::string& key) {
@@ -179,28 +226,16 @@ std::string SplatHomeActivity::resolveSplatApp(const std::string& key) {
 }
 
 bool SplatHomeActivity::launchSplatApp(const std::string& key, const std::string& displayName) {
-    if (isBusy() || m_actionCooldown > 0.f) return false;
+    if (isBusy() || m_launchLatched || m_actionCooldown > 0.f) return false;
     const std::string path = resolveSplatApp(key);
     if (path.empty()) {
         showToast(displayName + " no encontrado. Ruta en config/SwitchU/splathome_apps.ini", true, 4.5f);
         return false;
     }
-    std::string mode = "applet";
-    const auto it = m_appCfg.find(key + "_mode");
-    if (it != m_appCfg.end()) mode = lower(it->second);
+    std::string mode = "app";
+    if (auto it = m_appCfg.find(key + "_mode"); it != m_appCfg.end() && !it->second.empty()) mode = lower(it->second);
 #ifdef SWITCHU_MENU
-    if (mode == "app" || mode == "application") {
-        m_nextendoStop.store(true, std::memory_order_relaxed);
-        m_audio.play("launch");
-        m_audio.fadeOut(160);
-        saveViewState();
-        if (!m_launcher.launchNro(path)) {
-            m_nextendoStop.store(false, std::memory_order_relaxed);
-            showToast("No se pudo abrir " + displayName, true);
-            return false;
-        }
-        return true;
-    }
+    if (mode != "applet") return launchSplatNroAsApp(path, displayName);
 #endif
     cards::Game g;
     g.path = path;
@@ -209,6 +244,93 @@ bool SplatHomeActivity::launchSplatApp(const std::string& key, const std::string
     g.homebrew = true;
     launchAppletNro(g);
     return true;
+}
+
+// The installed game hbloader borrows: the one in the ini (host=), else the first official
+// game that isn't running, isn't a physical card and can launch (as CardsNX picks it).
+std::uint64_t SplatHomeActivity::splatHostTitleId() const {
+    if (auto it = m_appCfg.find("host"); it != m_appCfg.end() && !it->second.empty()) {
+        const std::uint64_t id = std::strtoull(it->second.c_str(), nullptr, 16);
+        if (id != 0) return id;
+    }
+    for (const bool official : {true, false}) {
+        for (const cards::Game& g : m_rawInstalledGames) {
+            if (g.id == 0 || !g.path.empty() || g.homebrew || g.isXci() || isTitleRunning(g.id)) continue;
+            if (official && (g.id >> 56) != 0x01) continue;
+            if ((g.id >> 56) == 0x05) continue; // NRO forwarders are homebrew themselves
+#ifdef SWITCHU_MENU
+            if (g.flags != 0 && (!(g.flags & switchu::ns::AppViewFlag_CanLaunch) || (g.flags & switchu::ns::AppViewFlag_IsGameCard))) continue;
+#endif
+            return g.id;
+        }
+    }
+    return 0; // the daemon then looks for one itself
+}
+
+bool SplatHomeActivity::launchSplatNroAsApp(const std::string& path, const std::string& displayName) {
+#ifdef SWITCHU_MENU
+    // Something already open: the same homebrew comes back; anything else closes first
+    // (one application at a time, and the homebrew needs that slot).
+    if (const std::uint64_t open = runningTitleId()) {
+        std::uint64_t recHost = 0;
+        std::string recPath;
+        {
+            std::ifstream in(kHbRecord);
+            std::string hex;
+            if (in >> hex) recHost = std::strtoull(hex.c_str(), nullptr, 16);
+            std::getline(in >> std::ws, recPath);
+        }
+        if (open == recHost && recPath == path) {
+            m_opState = OpState::Launching;
+            m_launchLatched = true;
+            m_nextendoStop.store(true, std::memory_order_relaxed);
+            m_audio.play("launch");
+            m_launcher.resumeApplication();
+            return true;
+        }
+        const std::string p = path, n = displayName;
+        openConfirmClose(open, n, [this, p, n]() { launchSplatNroAsApp(p, n); });
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists("sdmc:/switch/SwitchU/bin/hbl/main", ec)) AppletLauncher::prepareHbl();
+    if (!std::filesystem::exists("sdmc:/switch/SwitchU/bin/hbl/main", ec)) {
+        showToast("Modo aplicacion no disponible (falta atmosphere/hbl.nsp): se abre como applet", true, 4.f);
+        cards::Game g;
+        g.path = path;
+        g.name = displayName;
+        g.id = cards::nroId(path);
+        g.homebrew = true;
+        launchAppletNro(g);
+        return true;
+    }
+    const std::uint64_t host = splatHostTitleId();
+    m_opState = OpState::Launching;
+    m_launchLatched = true;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
+    m_audio.play("launch");
+    m_audio.fadeOut(160);
+    saveViewState();
+    {
+        char hex[20];
+        std::snprintf(hex, sizeof(hex), "%016llX", static_cast<unsigned long long>(host));
+        std::ofstream(kHbRecord, std::ios::trunc) << hex << ' ' << path << '\n';
+    }
+    // hbloader takes the host's place (all the memory, like holding R over a game); the daemon
+    // falls back to the Album only if no game at all can be borrowed.
+    if (!m_launcher.launchNro(path, host, defaultUserUid(), /*applicationOnly=*/false)) {
+        m_opState = OpState::Idle;
+        m_launchLatched = false;
+        m_nextendoStop.store(false, std::memory_order_relaxed);
+        const std::string why = AppletLauncher::loaderError();
+        showToast(why.empty() ? ("No se pudo abrir " + displayName) : why, true, 4.f);
+        return false;
+    }
+    return true;
+#else
+    (void)path; (void)displayName;
+    return false;
+#endif
 }
 
 // ------------------------------------------------------------------ Greeny
@@ -282,46 +404,293 @@ const SplatHomeActivity::SplatDlcInfo& SplatHomeActivity::splatDlcInfo(const car
         info.hasPatch = g.xciHasUpdate;
         info.sizesKnown = g.xciSizeBytes > 0;
         info.appSize = g.xciSizeBytes;
-    } else if (g.path.empty() && g.id != 0) {
+        return m_dlcInfo.emplace(key, info).first->second;
+    }
+    if (!g.path.empty() || g.id == 0) return m_dlcInfo.emplace(key, info).first->second;
+    // Installed title: read in the background, one at a time; "loading" until then.
+    static SplatDlcInfo s_loading = [] { SplatDlcInfo l; l.loading = true; return l; }();
+    if (!m_infoJob.valid()) {
+        const std::uint64_t tid = g.id;
+        m_infoJob = std::async(std::launch::async, [tid]() {
+            SplatDlcInfo out{};
 #ifdef __SWITCH__
-        if (R_SUCCEEDED(nsInitialize())) {
-            NsApplicationContentMetaStatus list[64] = {};
-            s32 n = 0;
-            if (R_SUCCEEDED(nsListApplicationContentMetaStatus(g.id, 0, list, 64, &n)) && n >= 0 && n <= 64) {
-                info.known = true;
-                info.dlcCount = 0;
-                for (s32 i = 0; i < n; ++i) {
-                    if (list[i].meta_type == NcmContentMetaType_AddOnContent) ++info.dlcCount;
-                    else if (list[i].meta_type == NcmContentMetaType_Patch) {
-                        info.hasPatch = true;
-                        info.patchVersion = std::max(info.patchVersion, list[i].version);
+            if (R_SUCCEEDED(nsInitialize())) {
+                NsApplicationContentMetaStatus list[64] = {};
+                s32 n = 0;
+                if (R_SUCCEEDED(nsListApplicationContentMetaStatus(tid, 0, list, 64, &n)) && n >= 0 && n <= 64) {
+                    out.known = true;
+                    out.dlcCount = 0;
+                    for (s32 i = 0; i < n; ++i) {
+                        if (list[i].meta_type == NcmContentMetaType_AddOnContent) ++out.dlcCount;
+                        else if (list[i].meta_type == NcmContentMetaType_Patch) {
+                            out.hasPatch = true;
+                            out.patchVersion = std::max(out.patchVersion, list[i].version);
+                        } else if (list[i].meta_type == NcmContentMetaType_Application && out.storageId < 0) {
+                            out.storageId = list[i].storageID;
+                        }
                     }
                 }
-            }
-            NsApplicationOccupiedSize occ{};
-            if (R_SUCCEEDED(nsCalculateApplicationOccupiedSize(g.id, &occ))) {
-                // 4 entries of 0x20 bytes: u8 storage, pad[7], u64 app, u64 patch, u64 add-on content.
-                std::uint64_t a = 0, p = 0, d = 0;
-                for (int e = 0; e < 4; ++e) {
-                    std::uint64_t v[3];
-                    std::memcpy(v, occ.unk_x0 + e * 0x20 + 8, sizeof(v));
-                    a += v[0]; p += v[1]; d += v[2];
+                NsApplicationOccupiedSize occ{};
+                if (R_SUCCEEDED(nsCalculateApplicationOccupiedSize(tid, &occ))) {
+                    // 4 entries of 0x20 bytes: u8 storage, pad[7], u64 app, u64 patch, u64 add-on content.
+                    std::uint64_t a = 0, p = 0, d = 0;
+                    for (int e = 0; e < 4; ++e) {
+                        std::uint64_t v[3];
+                        std::memcpy(v, occ.unk_x0 + e * 0x20 + 8, sizeof(v));
+                        a += v[0]; p += v[1]; d += v[2];
+                        if (out.storageId < 0 && v[0] > 0) out.storageId = occ.unk_x0[e * 0x20];
+                    }
+                    constexpr std::uint64_t kSane = 4ull << 40; // 4 TiB
+                    if (a < kSane && p < kSane && d < kSane) {
+                        out.sizesKnown = true;
+                        out.appSize = a; out.patchSize = p; out.aocSize = d;
+                    }
                 }
-                constexpr std::uint64_t kSane = 4ull << 40; // 4 TiB
-                if (a < kSane && p < kSane && d < kSane) {
-                    info.sizesKnown = true;
-                    info.appSize = a; info.patchSize = p; info.aocSize = d;
-                }
+                nsExit();
             }
-            nsExit();
-        }
 #endif
+            return std::make_pair(tid, out);
+        });
     }
-    return m_dlcInfo.emplace(key, info).first->second;
+    return s_loading;
+}
+
+void SplatHomeActivity::pollSplatInfoJob() {
+    if (m_infoJob.valid() && m_infoJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = m_infoJob.get();
+        m_dlcInfo[res.first] = res.second;
+        app().requestRedraw();
+    }
 }
 
 int SplatHomeActivity::splatDlcCount(const cards::Game& g) {
     return splatDlcInfo(g).dlcCount;
+}
+
+// ------------------------------------------------------------------ News (system / Nextendo news)
+
+namespace {
+std::vector<std::string> wrapText(nxui::Font& f, const std::string& text, float maxW, float scale) {
+    std::vector<std::string> out;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        const std::string para = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        std::string line;
+        std::size_t i = 0;
+        while (i < para.size()) {
+            std::size_t sp = para.find(' ', i);
+            if (sp == std::string::npos) sp = para.size();
+            const std::string word = para.substr(i, sp - i);
+            const std::string trial = line.empty() ? word : line + " " + word;
+            if (!line.empty() && f.measure(trial).x * scale > maxW) {
+                out.push_back(line);
+                line = word;
+            } else {
+                line = trial;
+            }
+            i = sp + 1;
+        }
+        out.push_back(line);
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+        if (out.size() > 400) break;
+    }
+    return out;
+}
+
+const nxui::Rect kNewsPanel{90.f, 46.f, 1100.f, 632.f};
+} // namespace
+
+// Reads the console's saved news on a worker thread (news:a IPC, local, ~1 s for a dozen
+// articles). askForFresh also asks the system to download news now (its own detached
+// thread, at most every 30 min) - only when the user opens News, never at boot.
+void SplatHomeActivity::startNewsLoad(bool askForFresh) {
+#ifdef SWITCHU_MENU
+    if (m_newsJob.valid()) return;
+    m_newsJob = std::async(std::launch::async, [askForFresh]() {
+        SplatNewsBatch batch;
+        if (askForFresh) requestNewsUpdate(1800);
+        Result rc = 0;
+        std::vector<NewsArticle> raw = loadNewsArticles(rc, 12);
+        batch.rc = rc;
+        for (auto& a : raw) {
+            SplatNewsItem n;
+            n.id = a.id;
+            n.topic = a.topic;
+            n.subject = a.subject.empty() ? a.topic : a.subject;
+            n.body = a.footer.empty() ? a.body : a.body + "\n\n" + a.footer;
+            if (a.publishedAt > 0) {
+                const std::time_t t = static_cast<std::time_t>(a.publishedAt);
+                char when[32];
+                std::strftime(when, sizeof(when), "%d/%m/%Y", std::localtime(&t));
+                n.when = when;
+            }
+            if (!a.image.empty()) n.picture = std::make_shared<std::vector<std::uint8_t>>(std::move(a.image));
+            batch.items.push_back(std::move(n));
+        }
+        return batch;
+    });
+#else
+    (void)askForFresh;
+#endif
+}
+
+void SplatHomeActivity::pollNewsJob() {
+    if (m_newsJob.valid() && m_newsJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        SplatNewsBatch b = m_newsJob.get();
+        m_newsRc = b.rc;
+        m_newsLoaded = true;
+        m_newsLoadedAt = m_time;
+        if (!b.items.empty() || m_news.empty()) {
+            m_news = std::move(b.items);
+            m_newsSel = std::clamp(m_newsSel, 0, std::max(0, static_cast<int>(m_news.size()) - 1));
+        }
+        app().requestRedraw();
+    }
+}
+
+void SplatHomeActivity::ensureNewsTexture(SplatNewsItem& n) {
+    if (n.texTried || !n.picture || n.picture->empty()) return;
+    n.texTried = true;
+    auto tex = std::make_unique<nxui::Texture>();
+    if (tex->loadFromMemory(app().gpu(), app().renderer(), n.picture->data(), n.picture->size(), 480))
+        n.tex = std::move(tex);
+}
+
+void SplatHomeActivity::openNewsReader(int idx) {
+    m_newsReaderOpen = true;
+    m_newsAnim = 0.f;
+    m_newsScroll = 0.f;
+    m_repeatDx = m_repeatDy = 0;
+    if (!m_news.empty()) m_newsSel = std::clamp(idx, 0, static_cast<int>(m_news.size()) - 1);
+    if (m_time - m_newsLoadedAt > 60.f) startNewsLoad(/*askForFresh=*/true);
+    m_audio.play("peel_open");
+    app().requestRedraw();
+}
+
+void SplatHomeActivity::updateNewsReaderInput(float dt) {
+    auto& in = app().input();
+    using B = nxui::Button;
+    m_newsAnim = std::min(1.f, m_newsAnim + dt * 6.f);
+    const int n = static_cast<int>(m_news.size());
+    if (in.isDown(B::B) || in.isDown(B::Plus) || in.isDown(B::Minus)) {
+        m_newsReaderOpen = false;
+        m_audio.play("cancel");
+        return;
+    }
+    if (n > 0 && (in.isDown(B::DLeft) || in.isDown(B::LStickL) || in.isDown(B::L))) {
+        if (m_newsSel > 0) { --m_newsSel; m_newsScroll = 0.f; m_audio.play("move"); }
+    } else if (n > 0 && (in.isDown(B::DRight) || in.isDown(B::LStickR) || in.isDown(B::R))) {
+        if (m_newsSel + 1 < n) { ++m_newsSel; m_newsScroll = 0.f; m_audio.play("move"); }
+    }
+    const bool up = in.isHeld(B::DUp) || in.isHeld(B::LStickU);
+    const bool down = in.isHeld(B::DDown) || in.isHeld(B::LStickD);
+    if (up) m_newsScroll = std::max(0.f, m_newsScroll - 520.f * dt);
+    if (down) m_newsScroll += 520.f * dt;
+    if (in.isDown(B::Y)) startNewsLoad(true);
+    if (in.touchUp()) {
+        const float tx = in.touchX(), ty = in.touchY();
+        if (std::abs(ty - in.touchStartY()) > 24.f) {
+            m_newsScroll = std::max(0.f, m_newsScroll - (ty - in.touchStartY()));
+            return;
+        }
+        if (!kNewsPanel.contains(tx, ty)) { m_newsReaderOpen = false; m_audio.play("cancel"); return; }
+        // the article list on the left
+        for (int i = 0; i < n && i < 9; ++i) {
+            const nxui::Rect row{kNewsPanel.x + 22.f, kNewsPanel.y + 86.f + i * 58.f, 330.f, 52.f};
+            if (row.contains(tx, ty)) { m_newsSel = i; m_newsScroll = 0.f; m_audio.play("move"); return; }
+        }
+    }
+}
+
+void SplatHomeActivity::drawNewsReader(nxui::Renderer& r) {
+    if (!m_newsReaderOpen) return;
+    const float e = 1.f - std::pow(1.f - std::clamp(m_newsAnim, 0.f, 1.f), 3.f);
+    const float al = e;
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.10f, 0.04f, 0.18f, 0.32f * al));
+    const float lift = (1.f - e) * 28.f;
+    const nxui::Rect pnl{kNewsPanel.x, kNewsPanel.y + lift, kNewsPanel.width, kNewsPanel.height};
+    drawSoftShadow(r, pnl, 40.f, al, 26.f, 16.f);
+    drawGlass(r, pnl, 40.f, mixc(m_bgA, nxui::Color(1.f, 1.f, 1.f, 1.f), 0.55f), al, 1.25f);
+
+    drawSplatText(r, m_bigFont, "Noticias", pnl.x + 40.f, pnl.y + 22.f, nxui::Color(1.f, 1.f, 1.f, al), 0.82f);
+    {
+        const char* src = "Noticias del sistema (Nextendo con Prelude en modo Nextendo)";
+        drawSplatText(r, m_smallFont, src, pnl.x + 210.f, pnl.y + 38.f, nxui::Color(1.f, 1.f, 1.f, 0.80f * al), 0.9f);
+    }
+    r.drawRect({pnl.x + 36.f, pnl.y + 74.f, pnl.width - 72.f, 1.2f}, nxui::Color(1.f, 1.f, 1.f, 0.5f * al));
+
+    const int n = static_cast<int>(m_news.size());
+    if (n == 0) {
+        std::string msg;
+        if (m_newsJob.valid() && !m_newsLoaded) msg = "Cargando noticias...";
+        else if (R_FAILED(m_newsRc)) {
+            char b[96];
+            std::snprintf(b, sizeof(b), "No se pudieron leer las noticias de la consola (0x%X).", m_newsRc);
+            msg = b;
+        } else msg = "Aun no hay noticias guardadas en la consola.";
+        drawSplatText(r, m_subFont, msg, pnl.x + 44.f, pnl.y + 120.f, nxui::Color(1.f, 1.f, 1.f, al), 1.f);
+        drawSplatText(r, m_smallFont,
+                      "Con Prelude en modo Nextendo y conexion a Internet llegan en unos minutos.  (Y) Actualizar",
+                      pnl.x + 44.f, pnl.y + 160.f, nxui::Color(1.f, 1.f, 1.f, 0.85f * al), 0.95f);
+        drawSplatText(r, m_smallFont, "(B) Cerrar", pnl.right() - 140.f, pnl.bottom() - 42.f,
+                      nxui::Color(1.f, 1.f, 1.f, 0.9f * al), 0.95f);
+        return;
+    }
+
+    // Left: headline list (glass rows); right: the article.
+    for (int i = 0; i < n && i < 9; ++i) {
+        const nxui::Rect row{pnl.x + 22.f, pnl.y + 86.f + i * 58.f, 330.f, 52.f};
+        const bool sel = (i == m_newsSel);
+        drawGlass(r, row, 16.f, sel ? nxui::Color(1.f, 1.f, 1.f, 1.f) : mixc(m_bgB, nxui::Color(1.f, 1.f, 1.f, 1.f), 0.5f),
+                  al * (sel ? 1.f : 0.75f), sel ? 1.6f : 0.8f);
+        r.pushClipRect({row.x + 10.f, row.y, row.width - 20.f, row.height});
+        drawSplatText(r, m_smallFont, ellipsizeX(m_news[static_cast<std::size_t>(i)].subject, 40), row.x + 14.f, row.y + 6.f,
+                      nxui::Color(1.f, 1.f, 1.f, al), 0.92f);
+        const auto& it = m_news[static_cast<std::size_t>(i)];
+        drawSplatText(r, m_smallFont, ellipsizeX(it.topic + (it.when.empty() ? "" : "  " + it.when), 44),
+                      row.x + 14.f, row.y + 28.f, nxui::Color(1.f, 1.f, 1.f, 0.75f * al), 0.78f);
+        r.popClipRect();
+        if (sel) r.drawRoundedRectOutline(row, nxui::Color(1.f, 1.f, 1.f, al), 16.f, 2.5f);
+    }
+
+    SplatNewsItem& it = m_news[static_cast<std::size_t>(std::clamp(m_newsSel, 0, n - 1))];
+    ensureNewsTexture(it);
+    const nxui::Rect art{pnl.x + 376.f, pnl.y + 86.f, pnl.width - 404.f, pnl.height - 150.f};
+    r.pushClipRect(art);
+    float y = art.y - m_newsScroll;
+    if (it.tex && it.tex->valid() && it.tex->width() > 0) {
+        const float w = art.width;
+        const float h = std::min(300.f, w * static_cast<float>(it.tex->height()) / static_cast<float>(it.tex->width()));
+        r.drawTextureRounded(it.tex.get(), {art.x, y, w, h}, 18.f, nxui::Color(1.f, 1.f, 1.f, al));
+        r.drawRoundedRectOutline({art.x, y, w, h}, nxui::Color(1.f, 1.f, 1.f, 0.6f * al), 18.f, 1.2f);
+        y += h + 16.f;
+    }
+    if (it.lines.empty()) it.lines = wrapText(m_subFont, it.body, art.width - 8.f, 0.9f);
+    const auto titleLines = wrapText(m_bigFont, it.subject, art.width - 8.f, 0.62f);
+    for (const auto& l : titleLines) {
+        drawSplatText(r, m_bigFont, l, art.x, y, nxui::Color(1.f, 1.f, 1.f, al), 0.62f);
+        y += 30.f;
+    }
+    drawSplatText(r, m_smallFont, it.topic + (it.when.empty() ? "" : "   " + it.when), art.x, y + 2.f,
+                  nxui::Color(1.f, 1.f, 1.f, 0.78f * al), 0.88f);
+    y += 34.f;
+    const float lineH = 26.f;
+    const float textTop = y + m_newsScroll; // content height bookkeeping
+    for (const auto& l : it.lines) {
+        if (y > art.bottom()) break;
+        if (y + lineH > art.y) drawSplatText(r, m_subFont, l, art.x, y, nxui::Color(1.f, 1.f, 1.f, 0.95f * al), 0.9f);
+        y += lineH;
+    }
+    r.popClipRect();
+    const float contentH = (textTop - art.y) + it.lines.size() * lineH;
+    m_newsScroll = std::min(m_newsScroll, std::max(0.f, contentH - art.height + 20.f));
+
+    const std::string hints = "(Izq/Der) Noticia    (Arriba/Abajo) Leer    (Y) Actualizar    (B) Cerrar";
+    const nxui::Vec2 hs = m_smallFont.measure(hints);
+    drawSplatText(r, m_smallFont, hints, pnl.right() - 40.f - hs.x * 0.9f, pnl.bottom() - 44.f,
+                  nxui::Color(1.f, 1.f, 1.f, 0.9f * al), 0.9f);
 }
 
 // ------------------------------------------------------------------ grid modal
@@ -443,27 +812,16 @@ void SplatHomeActivity::drawSplatGrid(nxui::Renderer& r) {
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.12f, 0.05f, 0.20f, 0.30f * al));
     const float lift = (1.f - e) * 30.f;
     const nxui::Rect pnl{kGridPanel.x, kGridPanel.y + lift, kGridPanel.width, kGridPanel.height};
-    auto mixc = [](const nxui::Color& a, const nxui::Color& b, float t) {
-        return nxui::Color(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1.f);
-    };
+    // Liquid glass sheet tinted with the Joy-Con colours. The colour sweep is drawn as strips that
+    // follow the rounded corners (build 3 clipped plain strips to the panel's bounding box, which
+    // left square "spikes" sticking out of the four rounded corners).
     const nxui::Color white(1.f, 1.f, 1.f, 1.f);
     const nxui::Color tA = mixc(m_bgA, white, 0.62f);
     const nxui::Color tB = mixc(m_bgB, white, 0.62f);
-    r.drawRoundedRect({pnl.x + 4.f, pnl.y + 12.f, pnl.width, pnl.height}, nxui::Color(0.10f, 0.03f, 0.16f, 0.18f * al), 40.f);
-    r.drawRoundedRect(pnl, nxui::Color(tA.r, tA.g, tA.b, 0.78f * al), 40.f);
-    r.pushClipRect(pnl);
-    constexpr int kStrips = 24;
-    for (int i = 0; i < kStrips; ++i) {
-        const float t = static_cast<float>(i) / (kStrips - 1);
-        const nxui::Color c = mixc(tA, tB, t);
-        r.drawRect({pnl.x + pnl.width * i / kStrips, pnl.y, pnl.width / kStrips + 1.f, pnl.height},
-                   nxui::Color(c.r, c.g, c.b, 0.55f * al));
-    }
-    r.popClipRect();
-    r.drawRoundedRect(pnl, nxui::Color(1.f, 1.f, 1.f, 0.20f * al), 40.f);
-    r.drawGradientRect({pnl.x + 30.f, pnl.y + 2.f, pnl.width - 60.f, 50.f},
-                       nxui::Color(1.f, 1.f, 1.f, 0.22f * al), nxui::Color(1.f, 1.f, 1.f, 0.f));
-    r.drawRoundedRectOutline(pnl, nxui::Color(1.f, 1.f, 1.f, 0.85f * al), 40.f, 2.f);
+    drawSoftShadow(r, pnl, 40.f, al, 26.f, 16.f);
+    drawGlass(r, pnl, 40.f, mixc(tA, tB, 0.5f), al, 1.1f);
+    fillRoundedHGradient(r, pnl, 40.f, nxui::Color(tA.r, tA.g, tA.b, 0.42f * al), nxui::Color(tB.r, tB.g, tB.b, 0.42f * al));
+    r.drawRoundedRectOutline(pnl, nxui::Color(1.f, 1.f, 1.f, 0.80f * al), 40.f, 1.6f);
 
     // Title + count
     const std::string title = ellipsizeX(m_gridTitle, 40) + "  (" + std::to_string(n) + ")";
