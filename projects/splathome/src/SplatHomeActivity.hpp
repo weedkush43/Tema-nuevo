@@ -211,6 +211,58 @@ private:
     const cards::Game* splatFocusedGame() const;
     int splatDlcCount(const cards::Game& g);
 
+    // DLC / update / size info read from ns (cached per title).
+    struct SplatDlcInfo {
+        bool known = false;
+        int dlcCount = -1;
+        bool hasPatch = false;
+        std::uint32_t patchVersion = 0;
+        bool sizesKnown = false;
+        std::uint64_t appSize = 0, patchSize = 0, aocSize = 0;
+    };
+    const SplatDlcInfo& splatDlcInfo(const cards::Game& g);
+    std::map<std::uint64_t, SplatDlcInfo> m_dlcInfo;
+
+    // Greeny achievements (sdmc:/config/greeny, read-only; "Achievements by Greeny").
+    struct GreenyStats {
+        bool installed = false;   // sdmc:/config/greeny exists
+        bool hasSet = false;      // info/<TID>.txt exists
+        int unlocked = 0;
+        int total = 0;
+        int points = 0;
+        int totalPoints = 0;
+        float readAt = -1000.f;
+    };
+    const GreenyStats& greenyStats(std::uint64_t tid);
+    std::map<std::uint64_t, GreenyStats> m_greeny;
+
+    // Configurable homebrew shortcuts (sdmc:/config/SwitchU/splathome_apps.ini).
+    void loadSplatAppConfig();
+    std::string resolveSplatApp(const std::string& key);
+    bool launchSplatApp(const std::string& key, const std::string& displayName);
+    std::map<std::string, std::string> m_appCfg;
+    bool m_appCfgLoaded = false;
+
+    // Joy-Con rail state for the status icon: 0 = none, 1 = attached to the rails, 2 = wireless.
+    int m_joyLeftState = 0;
+    int m_joyRightState = 0;
+    void drawJoyconStatusIcon(nxui::Renderer& r, float x, float cy, float alpha);
+    void drawWifiIcon(nxui::Renderer& r, float cx, float bottomY, float alpha);
+    void drawGameCardIcon(nxui::Renderer& r, const nxui::Rect& rc, const cards::Game* g, float alpha);
+    void drawSplatPlayCard(nxui::Renderer& r);
+
+    // Full-screen frosted grid (folders and "all items").
+    void openSplatGrid(const std::string& title, const std::vector<cards::Game>& items);
+    void closeSplatGrid();
+    void updateSplatGridInput(float dt);
+    void drawSplatGrid(nxui::Renderer& r);
+    bool m_gridOpen = false;
+    std::string m_gridTitle;
+    std::vector<cards::Game> m_gridItems;
+    int m_gridSel = 0;
+    float m_gridScroll = 0.f;
+    float m_gridAnim = 0.f;
+
     void drawSplatBackground(nxui::Renderer& r);
     void drawSplatSidebar(nxui::Renderer& r);
     void drawSplatStatus(nxui::Renderer& r);

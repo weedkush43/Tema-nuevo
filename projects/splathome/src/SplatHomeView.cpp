@@ -20,26 +20,28 @@
 namespace splathome {
 namespace {
 
-// ---- Layout (1280x720 logical) ----
-const nxui::Rect kSidebar{22.f, 100.f, 70.f, 552.f};
-constexpr float kSideIconStep = 78.f;
-const nxui::Rect kPlayCard{168.f, 26.f, 214.f, 330.f};
-constexpr float kRowX = 404.f;
-constexpr float kRowY = 104.f;
-constexpr float kRowIcon = 186.f;
-constexpr float kRowGap = 16.f;
+// ---- Layout (1280x720 logical), matched to the concept image ----
+// Sidebar: a tall frosted pill attached flush to the left screen edge (its left side is off-screen).
+const nxui::Rect kSidebar{-44.f, 104.f, 124.f, 516.f};
+constexpr float kSideCx = 40.f;
+constexpr float kSideIconY0 = 150.f;
+constexpr float kSideIconStep = 71.f;
+// Tall "Playing" card: drawn ON TOP of the game panel, overlapping its top edge.
+const nxui::Rect kPlayCard{150.f, 34.f, 196.f, 300.f};
+constexpr float kRowX = 372.f;
+constexpr float kRowY = 112.f;
+constexpr float kRowIcon = 172.f;
+constexpr float kRowGap = 18.f;
 constexpr float kRowViewRight = 1262.f;
-const nxui::Rect kGamePanel{140.f, 338.f, 658.f, 334.f};
-const nxui::Rect kFolderPanel{816.f, 338.f, 424.f, 334.f};
-constexpr float kFolderX = 834.f;
-constexpr float kFolderY = 356.f;
+const nxui::Rect kGamePanel{120.f, 314.f, 676.f, 362.f};
+const nxui::Rect kFolderPanel{812.f, 314.f, 444.f, 362.f};
+constexpr float kFolderX = 830.f;
+constexpr float kFolderY = 336.f;
 constexpr float kFolderW = 140.f;
-constexpr float kFolderH = 140.f;
+constexpr float kFolderH = 146.f;
 constexpr float kFolderGapX = 16.f;
 constexpr float kFolderGapY = 18.f;
-const nxui::Rect kScrollStrip{1150.f, 356.f, 70.f, 298.f};
-
-const char* kSideNames[7] = {"Usuario", "Noticias", "Nintendo eShop", "Album", "Mandos", "Ajustes", "Apagado"};
+const nxui::Rect kScrollStrip{1170.f, 334.f, 70.f, 322.f};
 
 bool sameUidLocal(AccountUid a, AccountUid b) {
     return a.uid[0] == b.uid[0] && a.uid[1] == b.uid[1];
@@ -180,59 +182,71 @@ void SplatHomeActivity::prefetchSplatArt() {
     }
 }
 
-int SplatHomeActivity::splatDlcCount(const cards::Game& g) {
-    if (g.isXci()) return static_cast<int>(g.xciDlcCount);
-    if (!g.path.empty() || g.id == 0) return -1;
-    const auto it = m_dlcCounts.find(g.id);
-    if (it != m_dlcCounts.end()) return it->second;
-    int count = -1;
-#ifdef __SWITCH__
-    if (R_SUCCEEDED(nsInitialize())) {
-        NsApplicationContentMetaStatus list[64] = {};
-        s32 n = 0;
-        if (R_SUCCEEDED(nsListApplicationContentMetaStatus(g.id, 0, list, 64, &n)) && n >= 0 && n <= 64) {
-            count = 0;
-            for (s32 i = 0; i < n; ++i) {
-                if (list[i].meta_type == NcmContentMetaType_AddOnContent) ++count;
-            }
-        }
-        nsExit();
-    }
-#endif
-    m_dlcCounts[g.id] = count;
-    return count;
-}
-
 void SplatHomeActivity::updateJoyconColors(float dt) {
     m_joyTimer += dt;
-    if (m_joyTimer >= 1.0f) {
+    if (m_joyTimer >= 0.4f) {   // polled ~2.5x per second so attach / detach shows up live
         m_joyTimer = 0.f;
 #ifdef __SWITCH__
         if (hidGetSharedmemAddr() != nullptr) {
-            const HidNpadIdType ids[2] = {HidNpadIdType_Handheld, HidNpadIdType_No1};
-            bool got = false;
-            for (const HidNpadIdType id : ids) {
-                HidNpadControllerColor left{}, right{};
-                if (R_SUCCEEDED(hidGetNpadControllerColorSplit(id, &left, &right)) &&
-                    (left.main != 0 || right.main != 0)) {
-                    m_joyLeft = left.main ? fromNpadRgba(left.main) : nxui::Color(0.176f, 0.271f, 0.910f, 1.f);
-                    m_joyRight = right.main ? fromNpadRgba(right.main) : nxui::Color(0.784f, 0.941f, 0.f, 1.f);
-                    got = true;
-                    break;
+            const nxui::Color defL(0.176f, 0.271f, 0.910f, 1.f), defR(0.784f, 0.941f, 0.f, 1.f);
+            int lState = 0, rState = 0;
+            bool gotL = false, gotR = false;
+            nxui::Color newL = m_joyLeft, newR = m_joyRight;
+
+            // On the rails: the handheld npad reports HandheldLeft / HandheldRight devices.
+            const u32 hh = hidGetNpadDeviceType(HidNpadIdType_Handheld);
+            if (hh & (HidDeviceTypeBits_HandheldLeft | HidDeviceTypeBits_HandheldRight)) {
+                HidNpadControllerColor cl{}, cr{};
+                const bool ok = R_SUCCEEDED(hidGetNpadControllerColorSplit(HidNpadIdType_Handheld, &cl, &cr));
+                if (hh & HidDeviceTypeBits_HandheldLeft) {
+                    lState = 1;
+                    if (ok && cl.main) { newL = fromNpadRgba(cl.main); gotL = true; }
                 }
-                HidNpadControllerColor single{};
-                if (R_SUCCEEDED(hidGetNpadControllerColorSingle(id, &single)) && single.main != 0) {
-                    m_joyLeft = fromNpadRgba(single.main);
-                    m_joyRight = (single.sub != 0 && single.sub != single.main)
-                        ? fromNpadRgba(single.sub)
-                        : mixc(fromNpadRgba(single.main), nxui::Color(0.784f, 0.941f, 0.f, 1.f), 0.5f);
-                    got = true;
-                    break;
+                if (hh & HidDeviceTypeBits_HandheldRight) {
+                    rState = 1;
+                    if (ok && cr.main) { newR = fromNpadRgba(cr.main); gotR = true; }
                 }
             }
-            if (!got) {
-                m_joyLeft = nxui::Color(0.176f, 0.271f, 0.910f, 1.f);
-                m_joyRight = nxui::Color(0.784f, 0.941f, 0.f, 1.f);
+            // Detached (wireless): dual or single Joy-Con on player npads.
+            const HidNpadIdType players[4] = {HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4};
+            for (const HidNpadIdType id : players) {
+                const u32 dtp = hidGetNpadDeviceType(id);
+                const bool hasL = (dtp & HidDeviceTypeBits_JoyLeft) != 0;
+                const bool hasR = (dtp & HidDeviceTypeBits_JoyRight) != 0;
+                if (!hasL && !hasR) continue;
+                HidNpadControllerColor cl{}, cr{};
+                if (hasL && hasR && R_SUCCEEDED(hidGetNpadControllerColorSplit(id, &cl, &cr))) {
+                    if (lState == 0) { lState = 2; if (cl.main) { newL = fromNpadRgba(cl.main); gotL = true; } }
+                    if (rState == 0) { rState = 2; if (cr.main) { newR = fromNpadRgba(cr.main); gotR = true; } }
+                } else {
+                    HidNpadControllerColor single{};
+                    const bool ok = R_SUCCEEDED(hidGetNpadControllerColorSingle(id, &single)) && single.main;
+                    if (hasL && lState == 0) { lState = 2; if (ok) { newL = fromNpadRgba(single.main); gotL = true; } }
+                    if (hasR && rState == 0) { rState = 2; if (ok) { newR = fromNpadRgba(single.main); gotR = true; } }
+                }
+            }
+            // Fallback (device types unavailable): old colour probe, assumed on the rails.
+            if (lState == 0 && rState == 0) {
+                const HidNpadIdType ids[2] = {HidNpadIdType_Handheld, HidNpadIdType_No1};
+                for (const HidNpadIdType id : ids) {
+                    HidNpadControllerColor left{}, right{};
+                    if (R_SUCCEEDED(hidGetNpadControllerColorSplit(id, &left, &right)) &&
+                        (left.main != 0 || right.main != 0)) {
+                        const int st = (hidGetNpadStyleSet(id) != 0) ? (id == HidNpadIdType_Handheld ? 1 : 2) : 0;
+                        if (left.main)  { newL = fromNpadRgba(left.main);  gotL = true; lState = st; }
+                        if (right.main) { newR = fromNpadRgba(right.main); gotR = true; rState = st; }
+                        break;
+                    }
+                }
+            }
+            m_joyLeftState = lState;
+            m_joyRightState = rState;
+            // Background keeps the last known colours; defaults only before any Joy-Con was ever seen.
+            if (gotL) m_joyLeft = newL;
+            if (gotR) m_joyRight = newR;
+            if (!gotL && !gotR && lState == 0 && rState == 0 && m_time < 2.f) {
+                m_joyLeft = defL;
+                m_joyRight = defR;
             }
         }
 #endif
@@ -270,20 +284,14 @@ void SplatHomeActivity::splatActivateSidebar(int idx) {
                 showToast("Perfil activo: " + m_selectedUserName);
             });
             break;
-        case 1:
-            showToast("Noticias: todavia no disponible en SplatHome");
+        case 1:  // News: Prelude (Nextendo Network)
+            launchSplatApp("news", "Prelude (Nextendo)");
             break;
-        case 2:
-#ifdef SWITCHU_MENU
-            saveViewState();
-            if (R_FAILED(m_launcher.launchEshop(defaultUserUid()))) showToast("No se pudo abrir la eShop", true);
-#else
-            showToast("La eShop solo se abre con SplatHome como HOME", true);
-#endif
+        case 2:  // Shop: Bacan Shop homebrew (the Nintendo eShop does not work on emuMMC)
+            launchSplatApp("shop", "Bacan Shop");
             break;
-        case 3:
-            saveViewState();
-            m_launcher.launchAlbum();
+        case 3:  // Sphaira in applet mode (replaces the Album entry)
+            launchSplatApp("sphaira", "Sphaira");
             break;
         case 4:
             launchControllerSync();
@@ -317,22 +325,7 @@ void SplatHomeActivity::openPowerMenu() {
 void SplatHomeActivity::splatOpenFolder(int idx) {
     if (idx < 0 || idx >= static_cast<int>(m_folders.size())) return;
     const SplatFolder& f = m_folders[static_cast<std::size_t>(idx)];
-    m_overlayTitle = f.name + " (" + std::to_string(f.games.size()) + ")";
-    m_overlayItems.clear();
-    const std::size_t maxItems = 10;
-    for (std::size_t i = 0; i < f.games.size() && i < maxItems; ++i) {
-        const cards::Game g = f.games[i];
-        m_overlayItems.push_back({ellipsize(g.name.empty() ? std::string("(sin nombre)") : g.name, 40),
-                                  [this, g]() { closeOverlay(); splatLaunchGame(g); }, false});
-    }
-    if (f.games.size() > maxItems) {
-        m_overlayItems.push_back({"(+" + std::to_string(f.games.size() - maxItems) + " mas en la fila superior)",
-                                  [this]() { closeOverlay(); }, false});
-    }
-    m_overlayItems.push_back({"Cerrar carpeta", [this]() { closeOverlay(); }, false});
-    m_overlaySel = 0;
-    m_overlayOpen = true;
-    m_audio.play("peel_open");
+    openSplatGrid(f.name, f.games);
 }
 
 // ------------------------------------------------------------------ input
@@ -430,8 +423,12 @@ void SplatHomeActivity::updateSplatInput(float dt) {
         switch (m_region) {
             case Region::Sidebar: splatActivateSidebar(m_sideSel); break;
             case Region::Row:
-            case Region::Panel:
                 if (const cards::Game* g = splatFocusedGame()) splatLaunchGame(*g);
+                break;
+            case Region::Panel:
+                if (m_panelTab == 0) launchSplatApp("achievements", "Greeny");
+                else if (m_panelTab == 1) launchSplatApp("news", "Prelude (Nextendo)");
+                else if (const cards::Game* g = splatFocusedGame()) splatLaunchGame(*g);
                 break;
             case Region::Folders: splatOpenFolder(m_folderSel); break;
         }
@@ -487,8 +484,8 @@ void SplatHomeActivity::updateSplatInput(float dt) {
         const float tx = in.touchX(), ty = in.touchY();
         if (std::abs(in.touchX() - in.touchStartX()) > 24.f || std::abs(ty - in.touchStartY()) > 24.f) return;
         for (int i = 0; i < kSideCount; ++i) {
-            const float cy = kSidebar.y + 42.f + i * kSideIconStep;
-            if (std::abs(tx - (kSidebar.x + kSidebar.width * 0.5f)) < 30.f && std::abs(ty - cy) < 30.f) {
+            const float cy = kSideIconY0 + i * kSideIconStep;
+            if (tx < kSidebar.right() + 4.f && std::abs(ty - cy) < 32.f) {
                 m_region = Region::Sidebar;
                 m_sideSel = i;
                 splatActivateSidebar(i);
@@ -517,6 +514,31 @@ void SplatHomeActivity::updateSplatInput(float dt) {
                 else { m_folderSel = f; m_region = Region::Folders; moved(); }
                 return;
             }
+        }
+        if (rowN > 0 && kGamePanel.contains(tx, ty)) {
+            // Tabs (left column) select; tiles (right) open what the tab is about.
+            if (tx < 400.f) {
+                for (int i = 0; i < 3; ++i) {
+                    const float y = 404.f + i * 34.f;
+                    if (ty >= y - 6.f && ty <= y + 28.f) {
+                        m_region = Region::Panel;
+                        if (m_panelTab != i) { m_panelTab = i; moved(); }
+                        return;
+                    }
+                }
+            } else if (ty > 392.f) {
+                m_region = Region::Panel;
+                if (m_panelTab == 0) launchSplatApp("achievements", "Greeny");
+                else if (m_panelTab == 1) launchSplatApp("news", "Prelude (Nextendo)");
+                return;
+            }
+        }
+        if (kScrollStrip.contains(tx, ty) && ty > kScrollStrip.y + 80.f && ty < kScrollStrip.bottom() - 80.f) {
+            // Grid button: everything (games, apps and homebrew) in one frosted grid.
+            std::vector<cards::Game> all = m_row;
+            all.insert(all.end(), m_nroApps.begin(), m_nroApps.end());
+            openSplatGrid("Todo", all);
+            return;
         }
         if (kScrollStrip.contains(tx, ty) && folderN > 0) {
             if (ty < kScrollStrip.y + 70.f) m_folderSel = std::max(0, m_folderSel - 2);
@@ -590,10 +612,18 @@ void SplatHomeActivity::drawSidebarGlyph(nxui::Renderer& r, int idx, float cx, f
             r.drawLine({cx - 5.f, cy - 10.f}, {cx + 5.f, cy - 10.f}, c, 2.f);
             break;
         }
-        case 3: { // album (picture)
-            r.drawRoundedRectOutline({cx - 11.f, cy - 9.f, 22.f, 18.f}, c, 3.f, 2.f);
-            r.drawTriangle({cx - 8.f, cy + 6.f}, {cx - 2.f, cy - 1.f}, {cx + 3.f, cy + 6.f}, c);
-            r.drawCircle({cx + 5.f, cy - 3.f}, 2.5f, c, 12);
+        case 3: { // sphaira: a ring with a rising "hill" (its logo)
+            constexpr int kSeg = 24;
+            for (int k = 0; k < kSeg; ++k) {
+                const float a0 = 6.2832f * k / kSeg, a1 = 6.2832f * (k + 1) / kSeg;
+                r.drawLine({cx + std::cos(a0) * 11.f, cy + std::sin(a0) * 11.f},
+                           {cx + std::cos(a1) * 11.f, cy + std::sin(a1) * 11.f}, c, 2.2f);
+            }
+            for (int k = 0; k < 12; ++k) { // lower half filled (0..pi, y down)
+                const float a0 = 3.1416f * k / 12.f, a1 = 3.1416f * (k + 1) / 12.f;
+                r.drawTriangle({cx, cy + 1.f}, {cx + std::cos(a0) * 9.f, cy + 1.f + std::sin(a0) * 8.f},
+                               {cx + std::cos(a1) * 9.f, cy + 1.f + std::sin(a1) * 8.f}, c);
+            }
             break;
         }
         case 4: { // controllers (two joy-con)
@@ -661,18 +691,18 @@ void SplatHomeActivity::drawSplatBackground(nxui::Renderer& r) {
 
 void SplatHomeActivity::drawSplatSidebar(nxui::Renderer& r) {
     const float al = m_introAlpha;
-    drawFrostPanel(r, kSidebar, kSidebar.width * 0.5f, al, 0.9f);
-    const float cx = kSidebar.x + kSidebar.width * 0.5f;
+    // Flush with the left screen edge (the pill's left half is off-screen), like the concept image.
+    drawFrostPanel(r, kSidebar, 46.f, al, 0.9f);
+    const float cx = kSideCx;
     for (int i = 0; i < kSideCount; ++i) {
-        const float cy = kSidebar.y + 42.f + i * kSideIconStep;
+        const float cy = kSideIconY0 + i * kSideIconStep;
         const bool focus = (m_region == Region::Sidebar && m_sideSel == i);
-        const float rad = focus ? 26.f : 23.f;
+        const float rad = focus ? 25.f : 22.f;
         r.drawCircle({cx, cy}, rad, nxui::Color(1.f, 1.f, 1.f, (focus ? 0.92f : 0.30f) * al), 40);
         r.drawRoundedRectOutline({cx - rad, cy - rad, rad * 2.f, rad * 2.f},
                                  nxui::Color(1.f, 1.f, 1.f, (focus ? 1.f : 0.55f) * al), rad, focus ? 2.5f : 1.2f);
         const nxui::Color glyph = focus ? nxui::Color(0.38f, 0.22f, 0.52f, al) : nxui::Color(1.f, 1.f, 1.f, 0.95f * al);
         if (i == 0 && m_users.size() > 0) {
-            // Avatar of the active user when it is loaded.
             const UserProfile* up = nullptr;
             for (const auto& u : m_users) {
                 if (u.uid.uid[0] == m_selectedUid.uid[0] && u.uid.uid[1] == m_selectedUid.uid[1]) { up = &u; break; }
@@ -684,21 +714,66 @@ void SplatHomeActivity::drawSplatSidebar(nxui::Renderer& r) {
             } else {
                 drawSidebarGlyph(r, i, cx, cy, glyph);
             }
-            // green "online" dot
-            r.drawCircle({cx + 17.f, cy - 17.f}, 6.f, nxui::Color(1.f, 1.f, 1.f, al), 16);
-            r.drawCircle({cx + 17.f, cy - 17.f}, 4.5f,
-                         m_sysStatus.wifiConnected ? nxui::Color(0.20f, 0.85f, 0.45f, al)
-                                                   : nxui::Color(0.65f, 0.65f, 0.70f, al), 16);
         } else {
             drawSidebarGlyph(r, i, cx, cy, glyph);
         }
-        if (focus) {
-            const std::string label = kSideNames[i];
-            const nxui::Vec2 sz = m_smallFont.measure(label);
-            const nxui::Rect tip{kSidebar.right() + 10.f, cy - 15.f, sz.x + 22.f, 30.f};
-            r.drawRoundedRect(tip, nxui::Color(0.20f, 0.10f, 0.30f, 0.55f * al), 15.f);
-            r.drawText(label, {tip.x + 11.f, tip.y + (30.f - sz.y) * 0.5f}, &m_smallFont,
-                       nxui::Color(1.f, 1.f, 1.f, al), 1.f);
+        if (i == 0) {
+            // green "online" dot
+            r.drawCircle({cx + 16.f, cy - 16.f}, 6.f, nxui::Color(1.f, 1.f, 1.f, al), 16);
+            r.drawCircle({cx + 16.f, cy - 16.f}, 4.5f,
+                         m_sysStatus.wifiConnected ? nxui::Color(0.20f, 0.85f, 0.45f, al)
+                                                   : nxui::Color(0.65f, 0.65f, 0.70f, al), 16);
+        }
+        // No text labels next to / under the icons (they spilled over the panels).
+    }
+}
+
+void SplatHomeActivity::drawJoyconStatusIcon(nxui::Renderer& r, float x, float cy, float al) {
+    // A tiny Switch: Joy-Con L | screen | Joy-Con R, in the connected Joy-Con colours.
+    // On the rails: flush. Wireless: slid out a little. Not connected: a faint outline.
+    const float h = 18.f, jw = 8.f, sw = 24.f;
+    const float y = cy - h * 0.5f;
+    const nxui::Color outline(1.f, 1.f, 1.f, 0.95f * al);
+    const nxui::Color ghost(1.f, 1.f, 1.f, 0.40f * al);
+    auto joy = [&](float jx, int state, const nxui::Color& col) {
+        const nxui::Rect rc{jx, y, jw, h};
+        if (state == 0) {
+            r.drawRoundedRectOutline(rc, ghost, 3.5f, 1.2f);
+            return;
+        }
+        r.drawRoundedRect(rc, nxui::Color(col.r, col.g, col.b, al), 3.5f);
+        r.drawRoundedRectOutline(rc, outline, 3.5f, 1.f);
+    };
+    const float sx = x + jw + 1.f;
+    // screen body
+    r.drawRoundedRect({sx, y, sw, h}, nxui::Color(0.16f, 0.15f, 0.20f, 0.85f * al), 2.5f);
+    r.drawRoundedRect({sx + 2.5f, y + 2.5f, sw - 5.f, h - 5.f}, nxui::Color(1.f, 1.f, 1.f, 0.85f * al), 1.5f);
+    const float lOff = m_joyLeftState == 2 ? -4.f : 0.f;
+    const float rOff = m_joyRightState == 2 ? 4.f : 0.f;
+    joy(x + lOff, m_joyLeftState, m_joyLeft);
+    joy(sx + sw + 1.f + rOff, m_joyRightState, m_joyRight);
+}
+
+void SplatHomeActivity::drawWifiIcon(nxui::Renderer& r, float cx, float by, float al) {
+    // Wi-Fi fan: a dot and three arcs (lit by signal strength).
+    const nxui::Color on(1.f, 1.f, 1.f, 0.95f * al), off(1.f, 1.f, 1.f, 0.32f * al);
+    if (m_sysStatus.airplaneMode) {
+        r.drawLine({cx - 9.f, by - 6.f}, {cx + 9.f, by - 6.f}, on, 2.2f);
+        r.drawLine({cx, by - 14.f}, {cx, by + 1.f}, on, 2.2f);
+        return;
+    }
+    const bool conn = m_sysStatus.wifiConnected;
+    const int strength = conn ? std::max(1, m_sysStatus.wifiStrength) : 0;
+    r.drawCircle({cx, by - 1.5f}, 2.3f, conn ? on : off, 12);
+    constexpr float kA0 = -2.356f, kA1 = -0.785f; // -135..-45 deg (y down: up-facing fan)
+    for (int i = 0; i < 3; ++i) {
+        const float rad = 6.f + i * 4.6f;
+        const nxui::Color c = (conn && strength >= i + 1) ? on : off;
+        constexpr int kSeg = 8;
+        for (int k = 0; k < kSeg; ++k) {
+            const float a0 = kA0 + (kA1 - kA0) * k / kSeg, a1 = kA0 + (kA1 - kA0) * (k + 1) / kSeg;
+            r.drawLine({cx + std::cos(a0) * rad, by - 1.5f + std::sin(a0) * rad},
+                       {cx + std::cos(a1) * rad, by - 1.5f + std::sin(a1) * rad}, c, 2.2f);
         }
     }
 }
@@ -708,33 +783,9 @@ void SplatHomeActivity::drawSplatStatus(nxui::Renderer& r) {
     const nxui::Color white(1.f, 1.f, 1.f, 0.95f * al);
     const float cy = 40.f;
 
-    // Clock
-    char clk[16] = "--:--";
-    if (m_clock.valid) std::snprintf(clk, sizeof(clk), "%d:%02d", m_clock.hour12, m_clock.minute);
-    const nxui::Vec2 csz = m_subFont.measure(clk);
-    const float clockX = 1108.f - csz.x;
-    drawSplatText(r, m_subFont, clk, clockX, cy - csz.y * 0.5f, white, 1.f);
-
-    // Wi-Fi (fan of 3 arcs drawn as bars of growing height)
+    // Battery (rightmost)
+    const float bx = 1184.f, bw = 36.f, bh = 17.f;
     {
-        const float wx = 1124.f;
-        if (m_sysStatus.airplaneMode) {
-            r.drawLine({wx, cy}, {wx + 18.f, cy}, white, 2.2f);
-            r.drawLine({wx + 9.f, cy - 7.f}, {wx + 9.f, cy + 7.f}, white, 2.2f);
-        } else {
-            for (int i = 0; i < 3; ++i) {
-                const float bh = 5.f + i * 4.f;
-                const bool on = m_sysStatus.wifiConnected &&
-                                (m_sysStatus.wifiStrength >= i + 1 || (m_sysStatus.wifiStrength == 0 && i == 0));
-                r.drawRoundedRect({wx + i * 6.f, cy + 7.f - bh, 4.f, bh},
-                                  on ? white : nxui::Color(1.f, 1.f, 1.f, 0.35f * al), 1.5f);
-            }
-        }
-    }
-
-    // Battery
-    {
-        const float bx = 1164.f, bw = 40.f, bh = 18.f;
         const nxui::Rect body{bx, cy - bh * 0.5f, bw, bh};
         r.drawRoundedRectOutline(body, white, 4.f, 1.8f);
         r.drawRoundedRect({bx + bw + 1.f, cy - 4.f, 3.f, 8.f}, white, 1.f);
@@ -747,9 +798,22 @@ void SplatHomeActivity::drawSplatStatus(nxui::Renderer& r) {
             char pb[8];
             std::snprintf(pb, sizeof(pb), "%d%%", pct);
             const nxui::Vec2 psz = m_smallFont.measure(pb);
-            drawSplatText(r, m_smallFont, pb, bx + bw + 10.f, cy - psz.y * 0.5f, white, 0.9f);
+            drawSplatText(r, m_smallFont, pb, bx + bw + 9.f, cy - psz.y * 0.45f, white, 0.85f);
         }
     }
+
+    // Wi-Fi
+    drawWifiIcon(r, 1158.f, cy + 8.f, al);
+
+    // Clock
+    char clk[16] = "--:--";
+    if (m_clock.valid) std::snprintf(clk, sizeof(clk), "%d:%02d", m_clock.hour12, m_clock.minute);
+    const nxui::Vec2 csz = m_subFont.measure(clk);
+    const float clockX = 1134.f - csz.x;
+    drawSplatText(r, m_subFont, clk, clockX, cy - csz.y * 0.5f, white, 1.f);
+
+    // Switch + Joy-Con icon, before the clock
+    drawJoyconStatusIcon(r, clockX - 58.f, cy, al);
 }
 
 void SplatHomeActivity::drawSplatRow(nxui::Renderer& r) {
@@ -758,7 +822,7 @@ void SplatHomeActivity::drawSplatRow(nxui::Renderer& r) {
 
     // Header: grid icon + "Recent" sort label
     {
-        const float gx = kRowX + 2.f, gy = 56.f;
+        const float gx = kRowX + 2.f, gy = 62.f;
         for (int i = 0; i < 4; ++i) {
             r.drawRoundedRect({gx + (i % 2) * 12.f, gy + (i / 2) * 12.f, 10.f, 10.f},
                               nxui::Color(1.f, 1.f, 1.f, 0.95f * al), 2.5f);
@@ -771,7 +835,6 @@ void SplatHomeActivity::drawSplatRow(nxui::Renderer& r) {
     }
 
     if (m_row.empty()) {
-        drawFrostPanel(r, kPlayCard, 26.f, al, 0.8f);
         const char* msg = m_listsJob.valid() ? "Buscando juegos..." : "No hay juegos instalados";
         const nxui::Vec2 sz = m_subFont.measure(msg);
         drawSplatText(r, m_subFont, msg, kRowX, kRowY + kRowIcon * 0.5f - sz.y * 0.5f,
@@ -798,8 +861,7 @@ void SplatHomeActivity::drawSplatRow(nxui::Renderer& r) {
         m_rowScroll = approach(m_rowScroll, 0.f, 12.f, dt);
     }
 
-    // Row icons (clipped to the row's view)
-    r.pushClipRect({kRowX - 14.f, kRowY - 16.f, kRowViewRight - kRowX + 30.f, kRowIcon + 34.f});
+    r.pushClipRect({kRowX - 14.f, kRowY - 16.f, kRowViewRight - kRowX + 30.f, kRowIcon + 36.f});
     for (int i = 1; i < n; ++i) {
         const float x = kRowX + (i - 1) * (kRowIcon + kRowGap) - m_rowScroll;
         if (x > kRowViewRight + 10.f || x + kRowIcon < kRowX - 20.f) continue;
@@ -807,12 +869,12 @@ void SplatHomeActivity::drawSplatRow(nxui::Renderer& r) {
         const float grow = 1.f + 0.06f * s;
         const float w = kRowIcon * grow;
         const nxui::Rect rc{x + (kRowIcon - w) * 0.5f, kRowY + (kRowIcon - w) * 0.5f, w, w};
-        r.drawRoundedRect({rc.x + 2.f, rc.y + 6.f, rc.width, rc.height}, nxui::Color(0.2f, 0.05f, 0.3f, 0.12f * al), 30.f);
-        drawSplatIcon(r, m_row[static_cast<std::size_t>(i)], rc, 30.f, al);
+        r.drawRoundedRect({rc.x + 2.f, rc.y + 6.f, rc.width, rc.height}, nxui::Color(0.15f, 0.04f, 0.25f, 0.16f * al), 28.f);
+        drawSplatIcon(r, m_row[static_cast<std::size_t>(i)], rc, 28.f, al);
         if (s > 0.02f) {
             const float pad = 5.f;
             r.drawRoundedRectOutline({rc.x - pad, rc.y - pad, rc.width + pad * 2.f, rc.height + pad * 2.f},
-                                     nxui::Color(1.f, 1.f, 1.f, s * al), 34.f, 4.f);
+                                     nxui::Color(1.f, 1.f, 1.f, s * al), 32.f, 4.f);
         }
         const auto& g = m_row[static_cast<std::size_t>(i)];
         const std::uint64_t tid = gameTid(g);
@@ -822,30 +884,183 @@ void SplatHomeActivity::drawSplatRow(nxui::Renderer& r) {
         }
     }
     r.popClipRect();
+}
 
-    // Tall "Playing" card (running game, else the most recent one)
-    {
-        const cards::Game& g = m_row[0];
-        const float s = m_selAnim[0];
-        const float grow = 1.f + 0.04f * s;
-        const nxui::Rect rc{kPlayCard.x - kPlayCard.width * (grow - 1.f) * 0.5f,
-                            kPlayCard.y - kPlayCard.height * (grow - 1.f) * 0.5f,
-                            kPlayCard.width * grow, kPlayCard.height * grow};
-        r.drawRoundedRect({rc.x + 3.f, rc.y + 8.f, rc.width, rc.height}, nxui::Color(0.2f, 0.05f, 0.3f, 0.16f * al), 28.f);
-        drawSplatIcon(r, g, rc, 28.f, al);
-        r.drawGradientRect({rc.x + 14.f, rc.y + 2.f, rc.width - 28.f, 60.f},
-                           nxui::Color(0.f, 0.f, 0.f, 0.22f * al), nxui::Color(0.f, 0.f, 0.f, 0.f));
-        r.drawRoundedRectOutline(rc, nxui::Color(1.f, 1.f, 1.f, (0.75f + 0.25f * s) * al), 28.f, 2.f + 2.5f * s);
+void SplatHomeActivity::drawSplatPlayCard(nxui::Renderer& r) {
+    if (m_row.empty()) return;
+    const float al = m_introAlpha;
+    const cards::Game& g = m_row[0];
+    const float s = m_selAnim[0];
+    const float grow = 1.f + 0.04f * s;
+    const nxui::Rect rc{kPlayCard.x - kPlayCard.width * (grow - 1.f) * 0.5f,
+                        kPlayCard.y - kPlayCard.height * (grow - 1.f) * 0.5f,
+                        kPlayCard.width * grow, kPlayCard.height * grow};
+    constexpr float kRad = 26.f;
 
-        const bool running = g.path.empty() && gameTid(g) != 0 && isTitleRunning(gameTid(g));
-        const std::string pill = running ? "Playing" : "Recent";
-        const nxui::Vec2 psz = m_smallFont.measure(pill);
-        const nxui::Rect pr{rc.x + (rc.width - (psz.x + 34.f)) * 0.5f, rc.y + 14.f, psz.x + 34.f, 26.f};
-        r.drawRoundedRect(pr, nxui::Color(0.15f, 0.10f, 0.20f, 0.55f * al), 13.f);
-        r.drawRoundedRectOutline(pr, nxui::Color(1.f, 1.f, 1.f, 0.85f * al), 13.f, 1.4f);
-        r.drawText(pill, {pr.x + 17.f, pr.y + (26.f - psz.y) * 0.5f}, &m_smallFont, nxui::Color(1.f, 1.f, 1.f, al), 1.f);
+    // Deeper, darker drop shadow (layered) so the card clearly floats over the game panel.
+    for (int k = 3; k >= 0; --k) {
+        const float spread = k * 3.f;
+        r.drawRoundedRect({rc.x - spread + 3.f, rc.y - spread + 10.f + k * 2.f, rc.width + spread * 2.f, rc.height + spread * 2.f},
+                          nxui::Color(0.05f, 0.01f, 0.09f, (0.30f - 0.06f * k) * al), kRad + spread);
+    }
+
+    float fade = 0.f;
+    const nxui::Texture* tex = m_artCache.find(g.id, m_time, fade);
+    if (tex && tex->valid() && tex->width() > 0 && tex->height() > 0) {
+        const float tw = static_cast<float>(tex->width());
+        const float th = static_cast<float>(tex->height());
+        const float aspect = rc.width / rc.height;
+        nxui::Rect src{0.f, 0.f, tw, th};
+        if (aspect < tw / th) { src.width = th * aspect; src.x = (tw - src.width) * 0.5f; }
+        else { src.height = tw / aspect; src.y = (th - src.height) * 0.5f; }
+        const float a = al * std::max(0.f, fade);
+        if (tw / th > 0.8f) {
+            // Square icon art: a dimmed, zoomed backdrop + the WHOLE icon (no cropped logos).
+            r.drawTextureSubRounded(tex, src, rc, kRad, nxui::Color(0.55f, 0.52f, 0.60f, a));
+            r.drawRoundedRect(rc, nxui::Color(0.06f, 0.02f, 0.10f, 0.25f * a), kRad);
+            const float side = rc.width - 22.f;
+            const nxui::Rect art{rc.x + 11.f, rc.y + (rc.height - side) * 0.5f + 12.f, side, side};
+            r.drawRoundedRect({art.x + 1.f, art.y + 5.f, art.width, art.height}, nxui::Color(0.f, 0.f, 0.f, 0.30f * a), 18.f);
+            r.drawTextureRounded(tex, art, 18.f, nxui::Color(1.f, 1.f, 1.f, a));
+            r.drawRoundedRectOutline(art, nxui::Color(1.f, 1.f, 1.f, 0.45f * a), 18.f, 1.2f);
+        } else {
+            r.drawTextureSubRounded(tex, src, rc, kRad, nxui::Color(1.f, 1.f, 1.f, a));
+        }
+    } else {
+        drawSplatIcon(r, g, rc, kRad, al);
+    }
+    r.drawGradientRect({rc.x + 14.f, rc.y + 2.f, rc.width - 28.f, 56.f},
+                       nxui::Color(0.f, 0.f, 0.f, 0.22f * al), nxui::Color(0.f, 0.f, 0.f, 0.f));
+    r.drawRoundedRectOutline(rc, nxui::Color(1.f, 1.f, 1.f, (0.80f + 0.20f * s) * al), kRad, 2.f + 2.5f * s);
+
+    const bool running = g.path.empty() && gameTid(g) != 0 && isTitleRunning(gameTid(g));
+    const std::string pill = running ? "Playing" : "Recent";
+    const nxui::Vec2 psz = m_smallFont.measure(pill);
+    const nxui::Rect pr{rc.x + (rc.width - (psz.x + 34.f)) * 0.5f, rc.y + 14.f, psz.x + 34.f, 26.f};
+    r.drawRoundedRect(pr, nxui::Color(0.15f, 0.10f, 0.20f, 0.60f * al), 13.f);
+    r.drawRoundedRectOutline(pr, nxui::Color(1.f, 1.f, 1.f, 0.85f * al), 13.f, 1.4f);
+    r.drawText(pill, {pr.x + 17.f, pr.y + (26.f - psz.y) * 0.5f}, &m_smallFont, nxui::Color(1.f, 1.f, 1.f, al), 1.f);
+}
+
+void SplatHomeActivity::drawGameCardIcon(nxui::Renderer& r, const nxui::Rect& rc, const cards::Game* g, float al) {
+    // A Nintendo Switch game card seen from the front: a small portrait cartridge with the
+    // top-right corner cut, a grip ridge along the top, and a label holding the game's art.
+    const float x = rc.x, y = rc.y, w = rc.width, h = rc.height;
+    const float cut = w * 0.22f;
+    const nxui::Color shell(0.93f, 0.93f, 0.96f, 0.97f * al);
+    const nxui::Color shellDark(0.70f, 0.70f, 0.76f, 0.95f * al);
+    // shadow
+    r.drawRoundedRect({x + 1.5f, y + 4.f, w, h}, nxui::Color(0.10f, 0.03f, 0.16f, 0.22f * al), 5.f);
+    // body = lower part (rounded) + top strip without the cut corner + the 45-degree corner triangle
+    r.drawRoundedRect({x, y + cut, w, h - cut}, shell, 5.f);
+    r.drawRoundedRect({x, y, w - cut + 1.f, cut + 6.f}, shell, 4.f);
+    r.drawRect({x + 3.f, y + cut * 0.5f, w - cut - 2.f, cut}, shell);
+    r.drawTriangle({x + w - cut, y}, {x + w, y + cut}, {x + w - cut, y + cut}, shell);
+    r.drawRect({x + w - cut, y + cut - 0.5f, cut, 4.f}, shell);
+    // chamfer edge highlight
+    r.drawLine({x + w - cut, y + 0.5f}, {x + w - 0.5f, y + cut}, shellDark, 1.2f);
+    // grip ridges on the top strip
+    for (int i = 0; i < 3; ++i) {
+        const float ly = y + 3.f + i * 2.6f;
+        r.drawLine({x + 5.f, ly}, {x + w - cut - 3.f, ly}, shellDark, 1.f);
+    }
+    // label (game art) and its frame
+    const nxui::Rect label{x + 4.f, y + cut + 3.f, w - 8.f, h - cut - 13.f};
+    float fade = 0.f;
+    const nxui::Texture* tex = g ? m_artCache.find(g->id, m_time, fade) : nullptr;
+    if (tex && tex->valid() && tex->width() > 0 && tex->height() > 0) {
+        const float tw = static_cast<float>(tex->width()), th = static_cast<float>(tex->height());
+        const float aspect = label.width / label.height;
+        nxui::Rect src{0.f, 0.f, tw, th};
+        if (aspect < tw / th) { src.width = th * aspect; src.x = (tw - src.width) * 0.5f; }
+        else { src.height = tw / aspect; src.y = (th - src.height) * 0.5f; }
+        r.drawTextureSubRounded(tex, src, label, 3.f, nxui::Color(1.f, 1.f, 1.f, al * std::max(0.2f, fade)));
+    } else {
+        r.drawRoundedRect(label, nxui::Color(0.85f, 0.25f, 0.25f, 0.9f * al), 3.f);
+    }
+    r.drawRoundedRectOutline(label, shellDark, 3.f, 1.f);
+    // bottom lip with the little Switch-logo bar
+    r.drawRoundedRect({x + w * 0.5f - 6.f, y + h - 7.f, 12.f, 3.f}, nxui::Color(0.85f, 0.10f, 0.15f, 0.9f * al), 1.5f);
+    r.drawRoundedRectOutline({x, y + cut, w, h - cut}, nxui::Color(1.f, 1.f, 1.f, 0.6f * al), 5.f, 1.f);
+}
+
+namespace {
+std::string fmtSize(std::uint64_t b) {
+    char buf[32];
+    const double gb = static_cast<double>(b) / (1024.0 * 1024.0 * 1024.0);
+    if (gb >= 1.0) std::snprintf(buf, sizeof(buf), "%.1f GB", gb);
+    else std::snprintf(buf, sizeof(buf), "%.0f MB", static_cast<double>(b) / (1024.0 * 1024.0));
+    return buf;
+}
+
+// Small white glyphs for the info tiles.
+void tileGlyph(nxui::Renderer& r, int kind, float cx, float cy, const nxui::Color& c) {
+    switch (kind) {
+        case 0: { // clock
+            for (int k = 0; k < 20; ++k) {
+                const float a0 = 6.2832f * k / 20.f, a1 = 6.2832f * (k + 1) / 20.f;
+                r.drawLine({cx + std::cos(a0) * 11.f, cy + std::sin(a0) * 11.f},
+                           {cx + std::cos(a1) * 11.f, cy + std::sin(a1) * 11.f}, c, 2.2f);
+            }
+            r.drawLine({cx, cy}, {cx, cy - 7.f}, c, 2.2f);
+            r.drawLine({cx, cy}, {cx + 5.f, cy + 2.f}, c, 2.2f);
+            break;
+        }
+        case 1: { // trophy
+            r.drawRoundedRect({cx - 8.f, cy - 11.f, 16.f, 13.f}, c, 5.f);
+            r.drawRoundedRectOutline({cx - 13.f, cy - 9.f, 7.f, 8.f}, c, 3.f, 1.8f);
+            r.drawRoundedRectOutline({cx + 6.f, cy - 9.f, 7.f, 8.f}, c, 3.f, 1.8f);
+            r.drawRect({cx - 1.5f, cy + 2.f, 3.f, 5.f}, c);
+            r.drawRoundedRect({cx - 7.f, cy + 7.f, 14.f, 4.f}, c, 1.5f);
+            break;
+        }
+        case 2: { // tag (version)
+            r.drawRoundedRectOutline({cx - 11.f, cy - 7.f, 22.f, 14.f}, c, 4.f, 2.f);
+            r.drawCircle({cx - 5.f, cy}, 2.2f, c, 10);
+            r.drawLine({cx, cy}, {cx + 6.f, cy}, c, 2.f);
+            break;
+        }
+        case 3: { // studio (building)
+            r.drawRoundedRectOutline({cx - 9.f, cy - 11.f, 18.f, 22.f}, c, 2.f, 2.f);
+            for (int k = 0; k < 4; ++k) r.drawRect({cx - 5.f + (k % 2) * 7.f, cy - 6.f + (k / 2) * 7.f, 3.f, 3.f}, c);
+            break;
+        }
+        case 4: { // news
+            r.drawRoundedRectOutline({cx - 11.f, cy - 9.f, 22.f, 18.f}, c, 3.f, 2.f);
+            r.drawLine({cx - 7.f, cy - 3.f}, {cx + 7.f, cy - 3.f}, c, 2.f);
+            r.drawLine({cx - 7.f, cy + 2.f}, {cx + 3.f, cy + 2.f}, c, 2.f);
+            break;
+        }
+        case 5: { // players
+            r.drawCircle({cx - 5.f, cy - 4.f}, 4.f, c, 14);
+            r.drawCircle({cx + 6.f, cy - 4.f}, 4.f, c, 14);
+            r.drawRoundedRect({cx - 12.f, cy + 2.f, 12.f, 8.f}, c, 4.f);
+            r.drawRoundedRect({cx + 1.f, cy + 2.f, 12.f, 8.f}, c, 4.f);
+            break;
+        }
+        case 6: { // download arrow
+            r.drawLine({cx, cy - 11.f}, {cx, cy + 4.f}, c, 2.4f);
+            r.drawTriangle({cx - 7.f, cy + 1.f}, {cx + 7.f, cy + 1.f}, {cx, cy + 9.f}, c);
+            r.drawLine({cx - 11.f, cy + 11.f}, {cx + 11.f, cy + 11.f}, c, 2.2f);
+            break;
+        }
+        case 7: { // play
+            r.drawTriangle({cx - 6.f, cy - 9.f}, {cx - 6.f, cy + 9.f}, {cx + 9.f, cy}, c);
+            break;
+        }
+        case 8: { // DLC puzzle/box with plus
+            r.drawRoundedRectOutline({cx - 11.f, cy - 10.f, 22.f, 20.f}, c, 4.f, 2.f);
+            r.drawLine({cx - 5.f, cy}, {cx + 5.f, cy}, c, 2.2f);
+            r.drawLine({cx, cy - 5.f}, {cx, cy + 5.f}, c, 2.2f);
+            break;
+        }
+        default: { // storage (stack of disks)
+            for (int k = 0; k < 3; ++k) r.drawRoundedRect({cx - 11.f, cy - 10.f + k * 7.f, 22.f, 5.f}, c, 2.5f);
+            break;
+        }
     }
 }
+} // namespace
 
 void SplatHomeActivity::drawSplatGamePanel(nxui::Renderer& r) {
     const float al = m_introAlpha;
@@ -858,23 +1073,21 @@ void SplatHomeActivity::drawSplatGamePanel(nxui::Renderer& r) {
     const nxui::Color white(1.f, 1.f, 1.f, al);
     const nxui::Color soft(1.f, 1.f, 1.f, 0.85f * al);
 
-    // Title (big bold)
-    const float tx = 176.f;
-    const std::string title = g ? ellipsize(g->name.empty() ? std::string("(sin nombre)") : g->name, 30)
+    // Title (big bold), clipped to the panel so long names never spill.
+    const float tx = 150.f;
+    const std::string title = g ? ellipsize(g->name.empty() ? std::string("(sin nombre)") : g->name, 28)
                                 : std::string("SplatHome");
-    drawSplatText(r, m_bigFont, title, tx, 362.f, white, 0.95f);
+    r.pushClipRect({kGamePanel.x + 10.f, kGamePanel.y + 20.f, kGamePanel.width - 100.f, 56.f});
+    drawSplatText(r, m_bigFont, title, tx, kGamePanel.y + 30.f, white, 0.9f);
+    r.popClipRect();
 
-    // Small tag icon (top-right of the panel)
-    {
-        const nxui::Rect tag{kGamePanel.right() - 58.f, kGamePanel.y + 18.f, 28.f, 32.f};
-        r.drawRoundedRect(tag, nxui::Color(1.f, 1.f, 1.f, 0.92f * al), 7.f);
-        r.drawRoundedRect({tag.x + 6.f, tag.bottom() - 10.f, 16.f, 4.f}, nxui::Color(0.55f, 0.35f, 0.60f, 0.8f * al), 2.f);
-    }
+    // Game card (real Switch cartridge look) at the top right of the panel.
+    drawGameCardIcon(r, {kGamePanel.right() - 62.f, kGamePanel.y + 18.f, 36.f, 50.f}, g, al);
 
     // Left column: tabs
     const char* tabs[3] = {"Achievements", "News", "DLC"};
     for (int i = 0; i < 3; ++i) {
-        const float y = 430.f + i * 32.f;
+        const float y = 404.f + i * 34.f;
         const bool sel = (m_panelTab == i);
         const nxui::Vec2 sz = m_subFont.measure(tabs[i]);
         if (sel) {
@@ -889,9 +1102,9 @@ void SplatHomeActivity::drawSplatGamePanel(nxui::Renderer& r) {
             drawSplatText(r, m_subFont, tabs[i], tx, y, soft, 0.82f);
         }
     }
-    r.drawRect({tx - 4.f, 532.f, 220.f, 1.2f}, nxui::Color(1.f, 1.f, 1.f, 0.6f * al));
+    r.drawRect({tx - 4.f, 512.f, 230.f, 1.2f}, nxui::Color(1.f, 1.f, 1.f, 0.6f * al));
 
-    // Hints
+    // Hints (A depends on the tab)
     auto hint = [&](const char* btn, const char* label, float y, bool circle) {
         if (circle) {
             r.drawCircle({tx + 6.f, y + 9.f}, 8.f, nxui::Color(1.f, 1.f, 1.f, 0.95f * al), 20);
@@ -904,68 +1117,113 @@ void SplatHomeActivity::drawSplatGamePanel(nxui::Renderer& r) {
         }
         drawSplatText(r, m_subFont, label, tx + 22.f, y, soft, 0.78f);
     };
-    hint("A", "Open", 550.f, true);
-    hint("X", "Close", 582.f, true);
-    hint("+", "Options", 614.f, false);
+    const char* aLabel = m_panelTab == 0 ? "Open Greeny" : (m_panelTab == 1 ? "Open Prelude" : "Open");
+    hint("A", aLabel, 528.f, true);
+    hint("X", "Close", 560.f, true);
+    hint("+", "Options", 592.f, false);
 
     // Vertical divider
-    r.drawRect({412.f, 428.f, 1.2f, 214.f}, nxui::Color(1.f, 1.f, 1.f, 0.5f * al));
+    r.drawRect({402.f, 400.f, 1.2f, 250.f}, nxui::Color(1.f, 1.f, 1.f, 0.5f * al));
 
-    // 2x2 thumbnail tiles
-    std::string labels[4];
+    // 2x2 info tiles: each one its own colour, glyph and data (no split cover art).
+    struct Tile { std::string label, value; int glyph = 0; bool icon = false; };
+    Tile tiles[4];
     if (g) {
         if (m_panelTab == 0) {
-            char b0[48], b1[48];
+            char b0[48];
             const unsigned long long hrs = static_cast<unsigned long long>(g->playSeconds / 3600ull);
             const unsigned long long mins = static_cast<unsigned long long>((g->playSeconds / 60ull) % 60ull);
-            std::snprintf(b0, sizeof(b0), "Jugado %lluh %02llum", hrs, mins);
-            std::snprintf(b1, sizeof(b1), "Abierto %u veces", static_cast<unsigned>(g->launches));
-            labels[0] = g->playSeconds ? b0 : "Sin tiempo de juego";
-            labels[1] = g->launches ? b1 : "Logros (pronto)";
-            labels[2] = g->version.empty() ? "Version: -" : ("Version " + g->version);
-            labels[3] = g->author.empty() ? "Logros (pronto)" : ellipsize(g->author, 22);
+            std::snprintf(b0, sizeof(b0), "%lluh %02llum", hrs, mins);
+            tiles[0] = {"Tiempo de juego", g->playSeconds ? b0 : "Sin datos", 0, true};
+            const std::uint64_t tid = gameTid(*g);
+            const GreenyStats& gs = greenyStats(g->path.empty() ? tid : 0);
+            std::string gv;
+            if (!g->path.empty()) gv = "Homebrew";
+            else if (!gs.installed) gv = "Instala Greeny";
+            else if (!gs.hasSet) gv = gs.unlocked > 0 ? std::to_string(gs.unlocked) + " logros" : "Sin logros aun";
+            else {
+                gv = std::to_string(gs.unlocked) + "/" + std::to_string(gs.total);
+                if (gs.points > 0) gv += "  " + std::to_string(gs.points) + "pt";
+            }
+            tiles[1] = {"Achievements by Greeny", gv, 1, false};
+            tiles[2] = {"Version", g->version.empty() ? std::string("-") : g->version, 2, false};
+            tiles[3] = {"Desarrollador", g->author.empty() ? std::string("Desconocido") : g->author, 3, false};
         } else if (m_panelTab == 1) {
-            labels[0] = "Noticias (pronto)";
-            labels[1] = "Novedades";
-            labels[2] = g->xciHasAvailableUpdate ? ("Nueva version " + g->xciLatestVersion) : "Al dia";
-            labels[3] = "Eventos";
+            tiles[0] = {"Nextendo Network", "Abrir Prelude", 4, true};
+            int players = -1;
+            const std::uint64_t ntid = cards::nextendoTitleId(*g);
+            if (ntid != 0) cards::findNextendoPlayers(m_nextendoPlayers, ntid, players);
+            tiles[1] = {"Jugadores online", players >= 0 ? (std::to_string(players) + " en linea")
+                                            : std::string(ntid ? "Sin datos" : "Sin online"), 5, false};
+            std::string upd = "Al dia";
+            if (g->xciHasAvailableUpdate) upd = "Nueva " + g->xciLatestVersion;
+            else if (!g->version.empty()) upd = "v" + g->version;
+            tiles[2] = {"Actualizacion", upd, 6, false};
+            tiles[3] = {"Veces abierto", g->launches ? std::to_string(g->launches) : std::string("Sin datos"), 7, false};
         } else {
-            const int dlc = splatDlcCount(*g);
-            labels[0] = dlc < 0 ? "DLC: desconocido" : (dlc == 0 ? "Sin DLC instalado" : ("DLC instalados: " + std::to_string(dlc)));
-            labels[1] = "Contenido extra";
-            labels[2] = "Pase de expansion";
-            labels[3] = "eShop";
+            const SplatDlcInfo& di = splatDlcInfo(*g);
+            tiles[0] = {"DLC instalados", di.dlcCount < 0 ? std::string("Desconocido")
+                                          : (di.dlcCount == 0 ? std::string("Ninguno") : std::to_string(di.dlcCount)), 8, true};
+            tiles[1] = {"Tamano del DLC", (di.sizesKnown && di.dlcCount != 0) ? fmtSize(di.aocSize) : std::string("-"), 9, false};
+            std::string pv = "Sin parche";
+            if (di.hasPatch) {
+                pv = "Parche #" + std::to_string(di.patchVersion >> 16);
+                if (!g->version.empty()) pv = "v" + g->version;
+            }
+            tiles[2] = {di.hasPatch ? ("Actualizacion #" + std::to_string(di.patchVersion >> 16)) : std::string("Actualizacion"),
+                        pv, 6, false};
+            tiles[3] = {"Espacio total", di.sizesKnown ? fmtSize(di.appSize + di.patchSize + di.aocSize) : std::string("-"), 9, false};
         }
     }
-    const nxui::Rect tiles[4] = {
-        {430.f, 428.f, 166.f, 100.f}, {610.f, 428.f, 166.f, 100.f},
-        {430.f, 542.f, 166.f, 100.f}, {610.f, 542.f, 166.f, 100.f},
+
+    nxui::Color accent = m_bgA;
+    if (g) m_artCache.findAccentColor(g->id, accent);
+    auto mix = [](const nxui::Color& a, const nxui::Color& b, float t) {
+        return nxui::Color(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1.f);
+    };
+    auto dark = [](const nxui::Color& c, float k) { return nxui::Color(c.r * k, c.g * k, c.b * k, 1.f); };
+    const nxui::Color base[4] = {
+        dark(accent, 0.80f),
+        dark(mix(accent, nxui::Color(0.95f, 0.68f, 0.18f, 1.f), 0.55f), 0.85f),
+        dark(mix(accent, m_bgB, 0.55f), 0.72f),
+        dark(mix(accent, nxui::Color(0.42f, 0.25f, 0.70f, 1.f), 0.55f), 0.80f),
+    };
+    const nxui::Rect rects[4] = {
+        {420.f, 400.f, 172.f, 118.f}, {604.f, 400.f, 172.f, 118.f},
+        {420.f, 530.f, 172.f, 118.f}, {604.f, 530.f, 172.f, 118.f},
     };
     float fade = 0.f;
     const nxui::Texture* tex = g ? m_artCache.find(g->id, m_time, fade) : nullptr;
     for (int i = 0; i < 4; ++i) {
-        const nxui::Rect& t = tiles[i];
-        r.drawRoundedRect({t.x + 1.f, t.y + 4.f, t.width, t.height}, nxui::Color(0.2f, 0.05f, 0.3f, 0.10f * al), 14.f);
-        if (tex && tex->valid() && tex->width() > 0) {
-            // A different crop of the game's art per tile (zoomed quadrants), so the grid feels varied.
-            const float tw = static_cast<float>(tex->width());
-            const float th = static_cast<float>(tex->height());
-            const float cw = tw * 0.62f;
-            const float ch = cw * (t.height / t.width);
-            const float ox = (i % 2) ? (tw - cw) : 0.f;
-            const float oy = (i / 2) ? std::max(0.f, th - ch) : 0.f;
-            r.drawTextureSubRounded(tex, {ox, oy, cw, std::min(ch, th)}, t, 14.f,
-                                    nxui::Color(1.f, 1.f, 1.f, al * std::max(0.2f, fade)));
-        } else {
-            r.drawRoundedRect(t, nxui::Color(1.f, 1.f, 1.f, 0.28f * al), 14.f);
+        const nxui::Rect& t = rects[i];
+        const nxui::Color c = base[i];
+        r.drawRoundedRect({t.x + 1.f, t.y + 5.f, t.width, t.height}, nxui::Color(0.15f, 0.04f, 0.25f, 0.14f * al), 16.f);
+        r.drawRoundedRect(t, nxui::Color(c.r, c.g, c.b, 0.88f * al), 16.f);
+        // soft diagonal light + a big faint ring, positioned differently per tile
+        const nxui::Color lite = mix(c, nxui::Color(1.f, 1.f, 1.f, 1.f), 0.35f);
+        r.drawRoundedRect({t.x, t.y, t.width, t.height * 0.55f}, nxui::Color(lite.r, lite.g, lite.b, 0.35f * al), 16.f);
+        r.pushClipRect(t);
+        const float ringX = (i % 2) ? t.x + 20.f : t.right() - 20.f;
+        const float ringY = (i / 2) ? t.y + 10.f : t.bottom() - 6.f;
+        r.drawCircle({ringX, ringY}, 46.f + i * 6.f, nxui::Color(1.f, 1.f, 1.f, 0.10f * al), 40);
+        r.drawCircle({ringX, ringY}, 30.f + i * 4.f, nxui::Color(1.f, 1.f, 1.f, 0.08f * al), 32);
+        if (!g) { r.popClipRect(); r.drawRoundedRectOutline(t, nxui::Color(1.f, 1.f, 1.f, 0.55f * al), 16.f, 1.2f); continue; }
+        // glyph badge
+        r.drawCircle({t.x + 26.f, t.y + 28.f}, 17.f, nxui::Color(1.f, 1.f, 1.f, 0.22f * al), 28);
+        tileGlyph(r, tiles[i].glyph, t.x + 26.f, t.y + 28.f, nxui::Color(1.f, 1.f, 1.f, 0.97f * al));
+        // the full game icon (whole, not split) on the first tile only
+        if (tiles[i].icon && tex && tex->valid()) {
+            const nxui::Rect ic{t.right() - 50.f, t.y + 10.f, 40.f, 40.f};
+            r.drawRoundedRect({ic.x, ic.y + 2.f, ic.width, ic.height}, nxui::Color(0.f, 0.f, 0.f, 0.22f * al), 10.f);
+            r.drawTextureRounded(tex, ic, 10.f, nxui::Color(1.f, 1.f, 1.f, al * std::max(0.2f, fade)));
+            r.drawRoundedRectOutline(ic, nxui::Color(1.f, 1.f, 1.f, 0.7f * al), 10.f, 1.f);
         }
-        r.drawGradientRect({t.x, t.bottom() - 30.f, t.width, 30.f},
-                           nxui::Color(0.f, 0.f, 0.f, 0.f), nxui::Color(0.08f, 0.02f, 0.12f, 0.55f * al));
-        r.drawRoundedRectOutline(t, nxui::Color(1.f, 1.f, 1.f, 0.55f * al), 14.f, 1.2f);
-        if (!labels[i].empty()) {
-            r.drawText(ellipsize(labels[i], 24), {t.x + 9.f, t.bottom() - 22.f}, &m_smallFont,
-                       nxui::Color(1.f, 1.f, 1.f, al), 0.82f);
-        }
+        drawSplatText(r, m_smallFont, ellipsize(tiles[i].label, 22), t.x + 12.f, t.y + 56.f,
+                      nxui::Color(1.f, 1.f, 1.f, 0.88f * al), 0.82f);
+        drawSplatText(r, m_subFont, ellipsize(tiles[i].value, 15), t.x + 12.f, t.y + 78.f,
+                      nxui::Color(1.f, 1.f, 1.f, al), 0.98f);
+        r.popClipRect();
+        r.drawRoundedRectOutline(t, nxui::Color(1.f, 1.f, 1.f, 0.60f * al), 16.f, 1.2f);
     }
 }
 
@@ -984,8 +1242,8 @@ void SplatHomeActivity::drawSplatFolders(nxui::Renderer& r) {
     m_folderScroll = approach(m_folderScroll, target, 12.f, dt);
 
     if (n == 0) {
-        const char* msg = "Sin carpetas";
-        drawSplatText(r, m_subFont, msg, kFolderX + 10.f, kFolderY + 120.f, nxui::Color(1.f, 1.f, 1.f, 0.85f * al), 0.9f);
+        drawSplatText(r, m_subFont, "Sin carpetas", kFolderX + 10.f, kFolderY + 120.f,
+                      nxui::Color(1.f, 1.f, 1.f, 0.85f * al), 0.9f);
     }
 
     r.pushClipRect({kFolderPanel.x + 4.f, kFolderPanel.y + 4.f, kFolderPanel.width - 8.f, kFolderPanel.height - 8.f});
@@ -1012,20 +1270,19 @@ void SplatHomeActivity::drawSplatFolders(nxui::Renderer& r) {
             if (k < static_cast<int>(games.size())) drawSplatIcon(r, games[static_cast<std::size_t>(k)], cr, 10.f, al);
             else r.drawRoundedRect(cr, nxui::Color(1.f, 1.f, 1.f, 0.18f * al), 10.f);
         }
-        if (focus) {
-            const std::string name = ellipsize(m_folders[static_cast<std::size_t>(f)].name, 18) + " (" +
-                                     std::to_string(games.size()) + ")";
-            const nxui::Vec2 sz = m_smallFont.measure(name);
-            const float w = sz.x * 0.85f + 18.f;
-            const nxui::Rect tip{rc.x + (rc.width - w) * 0.5f, rc.bottom() - 14.f, w, 24.f};
-            r.drawRoundedRect(tip, nxui::Color(0.20f, 0.10f, 0.30f, 0.72f * al), 12.f);
-            r.drawText(name, {tip.x + 9.f, tip.y + (24.f - sz.y * 0.85f) * 0.5f}, &m_smallFont,
-                       nxui::Color(1.f, 1.f, 1.f, al), 0.85f);
+        // item count badge in the folder tab (no name label spilling under the folder)
+        if (games.size() > 4) {
+            const std::string cnt = std::to_string(games.size());
+            const nxui::Vec2 cs = m_smallFont.measure(cnt);
+            const float bw = cs.x * 0.75f + 12.f;
+            r.drawRoundedRect({rc.right() - bw - 6.f, rc.y + 1.f, bw, 18.f}, nxui::Color(0.25f, 0.12f, 0.35f, 0.55f * al), 9.f);
+            r.drawText(cnt, {rc.right() - bw, rc.y + 1.f + (18.f - cs.y * 0.75f) * 0.5f}, &m_smallFont,
+                       nxui::Color(1.f, 1.f, 1.f, al), 0.75f);
         }
     }
     r.popClipRect();
 
-    // Vertical scroll strip: up arrow, grid icon, down arrow
+    // Vertical scroll strip: up arrow, grid icon ("all items"), down arrow
     drawFrostPanel(r, kScrollStrip, 30.f, al, 0.8f);
     const float cx = kScrollStrip.x + kScrollStrip.width * 0.5f;
     const bool canUp = m_folderScroll > 0.05f;

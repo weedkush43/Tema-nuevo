@@ -1704,6 +1704,7 @@ void SplatHomeActivity::handleHomeButton() {
     if (m_settings && m_settings->isActive()) { m_settings->hide(); return; }
     if (m_userPickerOpen) { closeUserPicker(); return; }
     if (m_overlayOpen) { closeOverlay(); return; }
+    if (m_gridOpen) { closeSplatGrid(); return; }
     if (m_liveArea.isOpen()) {
         if (m_liveArea.isInteractive()) {
             m_liveArea.beginClose(false);
@@ -2157,6 +2158,7 @@ void SplatHomeActivity::onUpdate(float dt) {
     if (m_overlayOpen) { updateOverlayInput(); return; }
     if (m_liveArea.isOpen()) { updateLiveAreaInput(); return; }
     if (isBusy()) return;
+    if (m_gridOpen) { updateSplatGridInput(clampedDt); return; }
 
     updateSplatInput(clampedDt);
 }
@@ -2357,8 +2359,10 @@ void SplatHomeActivity::onRender(nxui::Renderer& r) {
     drawSplatSidebar(r);
     drawSplatRow(r);
     drawSplatGamePanel(r);
+    drawSplatPlayCard(r);   // on top of the game panel, like the concept image
     drawSplatFolders(r);
     drawSplatStatus(r);
+    drawSplatGrid(r);
 
     // System modals & overlays
     drawToast(r);
