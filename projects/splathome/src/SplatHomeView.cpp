@@ -1322,7 +1322,9 @@ void SplatHomeActivity::drawSplatGamePanel(nxui::Renderer& r) {
             r.popClipRect();
             continue;
         }
-        drawGlass(r, t, 16.f, tints[i], al, 1.35f);
+        drawGlass(r, t, 16.f, tints[i], al, 1.0f);
+        // coloured glass (tinted, still see-through) so white text keeps its contrast
+        r.drawRoundedRect(t, nxui::Color(tints[i].r, tints[i].g, tints[i].b, 0.26f * al), 16.f);
         if (!g) continue;
         r.pushClipRect(t);
         // glyph badge (a small glass bead)

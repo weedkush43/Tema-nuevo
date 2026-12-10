@@ -193,6 +193,12 @@ void SplatHomeActivity::loadSplatAppConfig() {
             for (const auto& d : cfgDefaults()) known = known || (k == d.first);
             if (!known) out << k << "=" << v << "\n";
         }
+        out.flush();
+        if (!out.good()) { // SD full / read-only: keep the old file, retry next time
+            out.close();
+            std::filesystem::remove(tmp, ec);
+            return;
+        }
     }
     std::filesystem::remove(kAppCfgPath, ec);
     std::filesystem::rename(tmp, kAppCfgPath, ec);
@@ -251,7 +257,10 @@ bool SplatHomeActivity::launchSplatApp(const std::string& key, const std::string
 std::uint64_t SplatHomeActivity::splatHostTitleId() const {
     if (auto it = m_appCfg.find("host"); it != m_appCfg.end() && !it->second.empty()) {
         const std::uint64_t id = std::strtoull(it->second.c_str(), nullptr, 16);
-        if (id != 0) return id;
+        // Only a game that is really installed (a wrong host= would make the launch fail).
+        bool installed = m_rawInstalledGames.empty(); // list not read yet: trust the ini
+        for (const cards::Game& g : m_rawInstalledGames) installed = installed || (g.id == id && g.path.empty());
+        if (id != 0 && installed && !isTitleRunning(id)) return id;
     }
     for (const bool official : {true, false}) {
         for (const cards::Game& g : m_rawInstalledGames) {
@@ -267,6 +276,11 @@ std::uint64_t SplatHomeActivity::splatHostTitleId() const {
     return 0; // the daemon then looks for one itself
 }
 
+void SplatHomeActivity::clearSplatHbRecord() {
+    std::error_code ec;
+    std::filesystem::remove(kHbRecord, ec);
+}
+
 bool SplatHomeActivity::launchSplatNroAsApp(const std::string& path, const std::string& displayName) {
 #ifdef SWITCHU_MENU
     // Something already open: the same homebrew comes back; anything else closes first
@@ -280,7 +294,7 @@ bool SplatHomeActivity::launchSplatNroAsApp(const std::string& path, const std::
             if (in >> hex) recHost = std::strtoull(hex.c_str(), nullptr, 16);
             std::getline(in >> std::ws, recPath);
         }
-        if (open == recHost && recPath == path) {
+        if (recHost != 0 && open == recHost && recPath == path) {
             m_opState = OpState::Launching;
             m_launchLatched = true;
             m_nextendoStop.store(true, std::memory_order_relaxed);
@@ -322,6 +336,8 @@ bool SplatHomeActivity::launchSplatNroAsApp(const std::string& path, const std::
         m_opState = OpState::Idle;
         m_launchLatched = false;
         m_nextendoStop.store(false, std::memory_order_relaxed);
+        clearSplatHbRecord();
+        m_audio.setMusicEnabled(m_musicEnabled, 36);
         const std::string why = AppletLauncher::loaderError();
         showToast(why.empty() ? ("No se pudo abrir " + displayName) : why, true, 4.f);
         return false;
@@ -500,6 +516,11 @@ std::vector<std::string> wrapText(nxui::Font& f, const std::string& text, float 
 }
 
 const nxui::Rect kNewsPanel{90.f, 46.f, 1100.f, 632.f};
+constexpr int kNewsRows = 9; // headlines that fit in the left column
+// First headline shown so the selected one stays visible (up to 12 articles are loaded).
+int newsListTop(int sel, int n) {
+    return std::clamp(sel - (kNewsRows - 1), 0, std::max(0, n - kNewsRows));
+}
 } // namespace
 
 // Reads the console's saved news on a worker thread (news:a IPC, local, ~1 s for a dozen
@@ -597,9 +618,10 @@ void SplatHomeActivity::updateNewsReaderInput(float dt) {
         }
         if (!kNewsPanel.contains(tx, ty)) { m_newsReaderOpen = false; m_audio.play("cancel"); return; }
         // the article list on the left
-        for (int i = 0; i < n && i < 9; ++i) {
-            const nxui::Rect row{kNewsPanel.x + 22.f, kNewsPanel.y + 86.f + i * 58.f, 330.f, 52.f};
-            if (row.contains(tx, ty)) { m_newsSel = i; m_newsScroll = 0.f; m_audio.play("move"); return; }
+        const int top = newsListTop(m_newsSel, n);
+        for (int k = 0; k < kNewsRows && top + k < n; ++k) {
+            const nxui::Rect row{kNewsPanel.x + 22.f, kNewsPanel.y + 86.f + k * 58.f, 330.f, 52.f};
+            if (row.contains(tx, ty)) { m_newsSel = top + k; m_newsScroll = 0.f; m_audio.play("move"); return; }
         }
     }
 }
@@ -640,8 +662,9 @@ void SplatHomeActivity::drawNewsReader(nxui::Renderer& r) {
     }
 
     // Left: headline list (glass rows); right: the article.
-    for (int i = 0; i < n && i < 9; ++i) {
-        const nxui::Rect row{pnl.x + 22.f, pnl.y + 86.f + i * 58.f, 330.f, 52.f};
+    const int top = newsListTop(m_newsSel, n);
+    for (int i = top; i < n && i < top + kNewsRows; ++i) {
+        const nxui::Rect row{pnl.x + 22.f, pnl.y + 86.f + (i - top) * 58.f, 330.f, 52.f};
         const bool sel = (i == m_newsSel);
         drawGlass(r, row, 16.f, sel ? nxui::Color(1.f, 1.f, 1.f, 1.f) : mixc(m_bgB, nxui::Color(1.f, 1.f, 1.f, 1.f), 0.5f),
                   al * (sel ? 1.f : 0.75f), sel ? 1.6f : 0.8f);

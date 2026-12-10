@@ -134,6 +134,9 @@ bool SplatHomeActivity::onCreate() {
         },
     });
     m_launcher.setStartupStatus(m_startSuspended, m_startRunning);
+    // Nothing open: a homebrew started from a shortcut has closed, so its record is stale
+    // (otherwise opening that host game later would be mistaken for the homebrew).
+    if (!m_startRunning && m_startSuspended == 0) clearSplatHbRecord();
 #endif
 
     // Bounded GPU image cache for safe applet memory on FW 23.0.1
@@ -954,6 +957,7 @@ void SplatHomeActivity::launchMountedCartridgeWithUser(const cards::Game& g, Acc
     m_audio.fadeOut(180);
     saveViewState();
     AppletLauncher::restoreHbmenu();
+    clearSplatHbRecord(); // a real game takes the slot: the shortcut record no longer applies
     if (!m_launcher.requestLaunch(tid, uid)) {
         m_opState = OpState::Idle;
         m_nextendoStop.store(false, std::memory_order_relaxed);
@@ -1008,6 +1012,7 @@ void SplatHomeActivity::launchInstalledAppWithUser(const cards::Game& g, Account
     m_audio.fadeOut(180);
     saveViewState();
     AppletLauncher::restoreHbmenu();
+    clearSplatHbRecord(); // a real game takes the slot: the shortcut record no longer applies
     if (!m_launcher.requestLaunch(g.id, uid)) {
         m_opState = OpState::Idle;
         m_nextendoStop.store(false, std::memory_order_relaxed);
@@ -1034,12 +1039,15 @@ void SplatHomeActivity::launchAppletNro(const cards::Game& g) {
         m_opState = OpState::Idle;
         m_launchLatched = false;
         m_nextendoStop.store(false, std::memory_order_relaxed);
+        m_audio.setMusicEnabled(m_musicEnabled, 36);
         showToast("No se pudo abrir el NRO en modo applet", true);
     }
 #else
     std::string args = "\"" + g.path + "\"";
     if (R_SUCCEEDED(envSetNextLoad(g.path.c_str(), args.c_str()))) app().requestExit();
     else {
+        m_opState = OpState::Idle;
+        m_launchLatched = false;
         m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo cargar el NRO", true);
     }
@@ -1921,8 +1929,27 @@ void SplatHomeActivity::onUpdate(float dt) {
     // GPU guard for the liquid glass: if frames keep running long (dt > 1/40 s) for 3 s once
     // HOME has settled, the blurred backdrop is switched off for the rest of this session.
     if (m_time > 4.f && !m_gpuSlow) {
-        m_slowFrameTime = dt > 0.025f ? m_slowFrameTime + dt : std::max(0.f, m_slowFrameTime - dt * 0.5f);
+        // clampedDt: a single long hitch (wake from sleep, an SD stall) adds at most 0.05 s
+        m_slowFrameTime = dt > 0.025f ? m_slowFrameTime + clampedDt
+                                      : std::max(0.f, m_slowFrameTime - clampedDt * 0.5f);
         if (m_slowFrameTime > 3.f) m_gpuSlow = true;
+    }
+    // Launch watchdog: every successful launch / resume closes this menu at once (requestExit).
+    // If after 8 s it is still here, the request was lost (daemon refused it, the Album slot
+    // was taken, nothing suspended to resume): unlock the menu instead of leaving it frozen.
+    if (m_opState == OpState::Launching || m_launchLatched) {
+        m_launchWait += clampedDt;
+        if (m_launchWait > 8.f) {
+            m_launchWait = 0.f;
+            m_opState = OpState::Idle;
+            m_launchLatched = false;
+            m_nextendoStop.store(false, std::memory_order_relaxed);
+            m_audio.setMusicEnabled(m_musicEnabled, 36);
+            showToast("No se pudo abrir. Vuelve a intentarlo.", true, 4.f);
+            app().requestRedraw();
+        }
+    } else {
+        m_launchWait = 0.f;
     }
     m_artTimer += clampedDt;
     if (m_artTimer >= 0.5f) { m_artTimer = 0.f; prefetchSplatArt(); }
@@ -2381,6 +2408,7 @@ void SplatHomeActivity::onRender(nxui::Renderer& r) {
     const bool modal = m_gridOpen || m_newsReaderOpen;
     m_frosted = r.gpu().offscreenReady() && !m_gpuSlow && m_time > 1.0f && !m_launchLatched;
     if (modal != m_lastModal) { m_lastModal = modal; m_blurAge = 1000; } // recapture at once
+    if (!m_frosted) m_blurAge = 1000; // when the glass comes back, never show an old copy
     drawSplatBackground(r);
     if (m_frosted && !modal && ++m_blurAge >= 20) {
         r.captureToOffscreen(false);

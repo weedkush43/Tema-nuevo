@@ -19,6 +19,26 @@ reales de la eShop de cada juego (propiedad de sus dueños, solo como ilustraci�
 naranja neón. Con los colores de reserva (sin mandos) se ve así:
 [splathome-preview-fallback.png](screenshots/splathome-preview-fallback.png).*
 
+## Novedades build 4 (probado por el usuario: build 3 en Switch OLED, emuMMC)
+
+- **Atajos en modo aplicación** (Bacan Shop, Sphaira, Greeny): se abren con toda la memoria, como al
+  mantener R sobre un juego. hbloader (de `atmosphere/hbl.nsp`) ocupa el lugar de un **juego instalado**
+  (el primero que se pueda, o el de `host=` en `config/SwitchU/splathome_apps.ini`); el juego no se toca.
+  `*_mode=applet` vuelve al modo applet. Al salir del homebrew se vuelve al HOME.
+- **Pantalla negra al abrir un atajo por segunda vez**: los atajos ya no usan el Álbum/applet por defecto
+  y cada lanzamiento bloquea nuevas pulsaciones hasta que el HOME se cierra (antes un doble Ⓐ o Ⓐ + toque
+  podía encolar un segundo lanzamiento del Álbum detrás del primero).
+- **Noticias**: ya no abren Prelude; se leen las noticias guardadas en la consola (las de Nextendo cuando
+  Prelude está en modo Nextendo) y se muestran en el panel y en un lector de cristal.
+- Pestaña **Inf** (antes DLC): desarrollador, ID, versión, ubicación, tamaño, tiempo de juego, última vez.
+- Cristal líquido (desenfoque real del fondo + brillo especular), sombra suave de la tarjeta Playing,
+  carpetas como el concepto, carpeta abierta sin "puntas", iconos minimalistas de Switch y cartucho.
+- Registros para diagnóstico: `sdmc:/config/SwitchU/*.log`.
+- Revisión de estabilidad: si un lanzamiento no responde en 8 s el HOME se desbloquea solo (antes podía
+  quedar congelado en "Iniciando..."), un juego normal ya no se confunde con el homebrew de un atajo,
+  `host=` solo se usa si ese juego está instalado, el `.ini` no se reescribe si la SD falla, la lista de
+  noticias se desplaza con la selección y el cristal no se apaga por un solo tirón (p. ej. al despertar).
+
 ## Descarga
 
 Release [`ultima`](https://github.com/weedkush43/Tema-nuevo/releases/tag/ultima) → **`SplatHome-NX.zip`** (lo genera GitHub Actions en cada

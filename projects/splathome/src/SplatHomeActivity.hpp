@@ -279,6 +279,8 @@ private:
     std::uint64_t splatHostTitleId() const;
     bool launchSplatNroAsApp(const std::string& path, const std::string& displayName);
     bool m_launchLatched = false; // a launch was sent: ignore further presses until HOME closes
+    float m_launchWait = 0.f;     // time spent "launching" without the menu closing (watchdog)
+    void clearSplatHbRecord();    // forget which game hosts the shortcut homebrew
 
     // Greeny achievements (sdmc:/config/greeny, read-only; "Achievements by Greeny").
     struct GreenyStats {
